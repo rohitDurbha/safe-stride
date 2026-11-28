@@ -4,6 +4,28 @@ Live site: https://safe-stride-seven.vercel.app (the React app and, under `/api`
 
 SafeStride suggests safer walking routes around Oakland by weighting streets with crime data and community reports. The frontend is a Vite and React app, and the backend is a Flask server that talks to MongoDB and Gemini.
 
+## What it does
+
+- Finds a walking route between two Oakland addresses that passes less reported crime than the plain shortest path, while never asking you to walk more than one and a half times as far.
+- Scores the walk for the time of day, so a night route leans harder on night time incidents and on streets OpenStreetMap marks as lit.
+- Shows a heatmap of recent crimes from the Oakland dataset together with the reports people file in the app.
+- Lets a signed in user speak an incident report, which is classified into an Oakland crime category, added to the map right away and emailed to the emergency contact saved on their account.
+
+## Project layout
+
+| Path | What lives there |
+| --- | --- |
+| `src/` | The React app, with the map screen in `src/components/MapScreen.tsx`, API calls in `src/api` and small tested helpers in `src/lib` |
+| `backend/app.py` | The Flask app, which loads the street graph, replays crimes and reports from MongoDB and serves `/safe_path` and `/heatmap_data` |
+| `backend/accounts.py`, `backend/reports.py` | Sign up, log in, profile and incident report routes |
+| `backend/routing.py`, `backend/street_graph.py` | Street scoring, the safer route search and the packed Oakland walking graph |
+| `backend/report_classifier.py`, `backend/keyword_classifier.py` | Gemini classification of spoken reports with an offline keyword fallback |
+| `backend/seed_crimes.py` | Loads `backend/crime_rate.csv` into a local MongoDB for the end to end tests |
+| `backend/tests` | Pytest suites, with the end to end tests in `backend/tests/e2e` |
+| `api/index.py` | The Vercel entry point that serves the backend under `/api` |
+| `.github/workflows` | CI, the Vercel deploy, the daily live check and the log reader |
+| `.github/scripts` | The live site probe and the read only Atlas check |
+
 ## Local setup
 
 You will need Node.js 20.19 or newer (Vite 8 needs it) for the frontend and Python 3.10 or newer for the backend.
@@ -51,16 +73,41 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 The first start downloads the Oakland walking graph from OpenStreetMap, which takes a few minutes, and saves a packed copy to `backend/cache/oakland_walk.pkl.gz`. Every later start reads that file in seconds. Building it needs the packages in `backend/requirements-build.txt` (osmnx and geopandas), which `requirements-dev.txt` already includes, and you can build it ahead of time with `python street_graph.py` from the `backend` folder. The server itself only needs `backend/requirements.txt`.
 
-### Running the backend tests
+## Tests
+
+There are four layers of tests, and CI runs all of them on every push and pull request through `.github/workflows/ci.yml`.
+
+### Frontend
+
+`npm test` runs the Vitest suites next to the code they cover, such as `src/lib/mapSetup.test.ts` for the route query, `places.test.ts` for paced address search and `routes.test.tsx`, which renders every page. CI also runs `npm audit --audit-level=high`, `npm run lint`, both TypeScript projects and `npm run build`.
+
+### Backend unit tests
 
 ```sh
 cd backend
 python -m pytest
 ```
 
-These tests use a fake Gemini client and never touch the network. A separate live smoke test sends one sample report to the real Gemini API, and it only runs when you ask for it with `python -m pytest -m live` and `GOOGLE_API_KEY` is set (otherwise it is skipped). It calls Gemini without the keyword fallback, so a bad key, a retired model name or an exhausted quota shows up as a failure instead of a silent switch to keywords.
+These tests cover routing, the street graph cache, the classifier, the account and report routes and the deploy scripts. They use fake Gemini clients and in memory collections, so they never touch the network or a real database.
 
-The CI workflow in `.github/workflows/ci.yml` runs the backend tests on every push and pull request. When they pass, it runs the live smoke test with the `GOOGLE_API_KEY` repository secret, and it skips that check when the secret is not available to the run, such as on pull requests from forks.
+### End to end tests on a throwaway MongoDB
+
+The `backend-e2e` CI job starts a `mongo:7` service that lives only as long as the job, seeds it from `backend/crime_rate.csv` and runs `python -m pytest -m e2e`. The tests import the app through `api/index.py` exactly as Vercel does, but with a small downtown street grid instead of the full Oakland graph so the run stays fast and offline. They replay every API probe from the live check, ask for a night route, read the heatmap, sign up, log in, update the profile and file a report that has to come back classified, saved and visible on the heatmap. Gemini and email are switched off, so the keyword rules classify the report and no mail leaves the runner. To run them locally, start any MongoDB on your own machine and point the tests at it.
+
+```sh
+docker run --rm -d -p 27017:27017 mongo:7
+cd backend
+python seed_crimes.py mongodb://localhost:27017/safestride_e2e
+E2E_MONGO_URI=mongodb://localhost:27017/safestride_e2e python -m pytest -m e2e
+```
+
+`seed_crimes.py` replaces the crimes collection it is given, so it refuses every address that is not on your own machine, including any `mongodb+srv` or Atlas address.
+
+### Live services
+
+The `atlas-check` CI job uses the `MONGO_URI` secret only to ping the cluster, list its collections and read estimated counts of `crimes`, `users` and `incident_reports`. It never writes, never prints the connection string, and fails when Atlas cannot be reached or the crimes collection is empty, so an expired password or a removed network rule shows up before the next deploy.
+
+The Gemini smoke test sends one sample report to the real Gemini API. It only runs when you ask for it with `python -m pytest -m live` and `GOOGLE_API_KEY` is set, and CI runs it with the repository secret after the unit tests pass. It calls Gemini without the keyword fallback, so a bad key, a retired model name or an exhausted quota shows up as a failure instead of a silent switch to keywords. Both live jobs are skipped when the secrets are not available to the run, such as on pull requests from forks.
 
 ## Hosting
 
@@ -93,21 +140,9 @@ When someone sends a spoken report, `backend/report_classifier.py` asks Gemini t
 
 The app is one full screen map in the style of Google Maps, built mobile first. Search sits in a floating bar at the top, and route details, the heatmap and voice reports live in a bottom sheet that can be dragged to a peek on phones and becomes a side panel on wider screens. Everything is monochrome, the map defaults to the detailed OpenStreetMap map (with business and building names) turned grey by a CSS filter, with CARTO's minimal Positron and Dark Matter styles as an option when the `VITE_CARTO_API_KEY` secret is set, and the whole interface follows the system light or dark setting. The design tokens live in `src/index.css` and the map screen in `src/components/MapScreen.tsx`.
 
-## What technologies are used for this project?
+## Built with
 
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-- Flask
-- Gemini
-- MongoDB
-- Web Speech API
-- OSM + GeoPY
-  
+The frontend uses Vite, React, TypeScript, Tailwind CSS, a few shadcn and Radix components, Leaflet with OpenStreetMap or CARTO tiles, Nominatim for address search and the Web Speech API for spoken reports. The backend uses Flask, MongoDB Atlas, networkx and shapely for routing over an OpenStreetMap walking graph built with osmnx, and Gemini for report classification. Vercel hosts both halves and GitHub Actions tests and deploys them.
 
 ## Sign in
 
