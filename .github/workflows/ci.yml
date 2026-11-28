@@ -48,6 +48,59 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
+  backend-e2e:
+    name: Backend end to end tests on a throwaway MongoDB
+    runs-on: ubuntu-latest
+    needs: backend-tests
+    timeout-minutes: 15
+    # A fresh MongoDB lives only as long as this job, so the tests can sign
+    # up, log in and file reports without touching MongoDB Atlas.
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      E2E_MONGO_URI: mongodb://localhost:27017/safestride_e2e
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Seed the crimes from crime_rate.csv
+        run: python seed_crimes.py "$E2E_MONGO_URI"
+      - name: Run the end to end tests
+        run: python -m pytest -m e2e -v
+
+  atlas-check:
+    name: Read only MongoDB Atlas connection check
+    runs-on: ubuntu-latest
+    needs: backend-tests
+    timeout-minutes: 5
+    env:
+      MONGO_URI: ${{ secrets.MONGO_URI }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pymongo
+        run: pip install pymongo
+      - name: Ping Atlas and count the collections the backend reads
+        run: python .github/scripts/atlas_check.py
+
   gemini-smoke:
     name: Gemini smoke test
     runs-on: ubuntu-latest

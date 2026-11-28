@@ -1,0 +1,225 @@
+"""End to end tests for the whole backend against a real MongoDB.
+
+CI starts a throwaway MongoDB service, seeds it from crime_rate.csv with
+seed_crimes.py and runs
+
+    E2E_MONGO_URI=mongodb://localhost:27017/safestride_e2e python -m pytest -m e2e
+
+The app is imported through api/index.py, the same entry point Vercel runs,
+so requests use the /api prefix. The street graph is a small downtown
+Oakland grid written to a temporary file, which keeps the run offline and
+fast. Gemini and SMTP are switched off, so reports use the keyword rules and
+no email leaves the runner. Only local addresses are accepted, so these tests
+can never write to MongoDB Atlas.
+"""
+import importlib
+import importlib.util
+import os
+import sys
+import uuid
+from pathlib import Path
+
+import networkx as nx
+import numpy as np
+import pytest
+from shapely.geometry import LineString
+
+from routing import to_metric_xy
+from seed_crimes import check_local_uri
+from street_graph import StreetPack, save_pack
+
+pytestmark = pytest.mark.e2e
+
+REPO = Path(__file__).resolve().parents[3]
+LIVE_CHECK = REPO / ".github" / "scripts" / "live_check.py"
+
+# A 4 by 4 grid covering the live check's downtown route, from 12th Street
+# BART (37.8044, -122.2712) to near Lake Merritt (37.8100, -122.2620).
+LATS = np.linspace(37.8040, 37.8104, 4)
+LONS = np.linspace(-122.2716, -122.2616, 4)
+
+
+def grid_pack():
+    g = nx.MultiDiGraph(crs="epsg:4326")
+    nodes = {}
+    for i, lat in enumerate(LATS):
+        for j, lon in enumerate(LONS):
+            n = i * 10 + j + 1
+            nodes[n] = (float(lon), float(lat))
+            g.add_node(n, x=float(lon), y=float(lat))
+    keys, geoms = [], []
+    for i in range(4):
+        for j in range(4):
+            n = i * 10 + j + 1
+            for m in (n + 1 if j < 3 else None, n + 10 if i < 3 else None):
+                if m is None:
+                    continue
+                xs, ys = to_metric_xy([nodes[n][0], nodes[m][0]], [nodes[n][1], nodes[m][1]])
+                line = LineString(zip(xs, ys))
+                for u, v in ((n, m), (m, n)):
+                    g.add_edge(u, v, 0, length=float(line.length), lit="yes")
+                    keys.append((u, v, 0))
+                    geoms.append(line)
+    ids = np.array(list(nodes))
+    xs, ys = to_metric_xy([nodes[n][0] for n in ids], [nodes[n][1] for n in ids])
+    return StreetPack(g, keys, np.asarray(geoms, dtype=object), ids, np.column_stack([xs, ys]))
+
+
+def load_live_check():
+    spec = importlib.util.spec_from_file_location("live_check", LIVE_CHECK)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["live_check"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def mongo_uri():
+    uri = os.environ.get("E2E_MONGO_URI", "").strip()
+    if not uri:
+        pytest.skip("E2E_MONGO_URI is not set, start a local MongoDB to run the end to end tests")
+    check_local_uri(uri)
+    return uri
+
+
+@pytest.fixture(scope="module")
+def db(mongo_uri):
+    from pymongo import MongoClient
+
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=10_000)
+    database = client[check_local_uri(mongo_uri)]
+    if database.crimes.count_documents({}) == 0:
+        pytest.fail("The crimes collection is empty, run python seed_crimes.py first")
+    yield database
+    client.close()
+
+
+@pytest.fixture(scope="module")
+def client(mongo_uri, db, tmp_path_factory):
+    graph = tmp_path_factory.mktemp("graph") / "grid.pkl.gz"
+    save_pack(grid_pack(), graph)
+
+    patch = pytest.MonkeyPatch()
+    patch.setenv("MONGO_URI", mongo_uri)
+    patch.setenv("SECRET_KEY", "e2e-" + uuid.uuid4().hex + uuid.uuid4().hex)
+    patch.setenv("STREET_GRAPH_PATH", str(graph))
+    for name in ("GOOGLE_API_KEY", "SMTP_USER", "SMTP_PASSWORD"):
+        patch.setenv(name, "")
+    patch.syspath_prepend(str(REPO))
+    for name in ("app", "api.index"):
+        sys.modules.pop(name, None)
+
+    index = importlib.import_module("api.index")
+    index.app.config["TESTING"] = True
+    yield index.app.test_client()
+    patch.undo()
+
+
+@pytest.fixture
+def account(client, db):
+    email = f"e2e-{uuid.uuid4().hex[:12]}@example.invalid"
+    body = {
+        "email": email,
+        "password": "correct horse battery staple",
+        "name": "End To End",
+        "emergency_contact": {"name": "Contact", "email": "contact@example.invalid"},
+    }
+    resp = client.post("/api/signup", json=body)
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    yield {"email": email, "password": body["password"], "token": resp.get_json()["token"]}
+    user = db.users.find_one({"email": email})
+    if user:
+        db.incident_reports.delete_many({"user_id": user["_id"]})
+    db.users.delete_many({"email": email})
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_every_live_api_probe_passes_against_the_seeded_database(client):
+    live_check = load_live_check()
+
+    def fetch(_base, check):
+        resp = client.open(check.path, method=check.method, json=check.body, headers=check.headers)
+        return live_check.Response(resp.status_code, resp.get_data())
+
+    api_checks = [c for c in live_check.CHECKS if c.path.startswith("/api/")]
+    assert len(api_checks) >= 10
+    results = live_check.run("", api_checks, fetcher=fetch)
+    assert [(c.name, problem) for c, problem in results if problem] == []
+
+
+def test_a_route_through_the_grid_compares_with_the_shortest_path(client):
+    resp = client.get("/api/safe_path?start_lat=37.8044&start_lon=-122.2712&end_lat=37.8100&end_lon=-122.2620&period=night")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    data = resp.get_json()
+    assert len(data["route"]) >= 2
+    assert data["start"] == [37.8044, -122.2712]
+    summary = data["summary"]
+    assert summary["distance_m"] > 0
+    assert summary["distance_m"] <= 1.5 * summary["shortest_distance_m"] + 1
+
+
+def test_the_heatmap_reads_the_seeded_crimes(client, db):
+    resp = client.get("/api/heatmap_data")
+    assert resp.status_code == 200
+    points = resp.get_json()
+    assert len(points) >= 100
+    lon, lat = points[0]["geometry"]["coordinates"]
+    assert -122.4 < lon < -122.1 and 37.6 < lat < 37.9
+
+
+def test_sign_up_log_in_and_update_the_profile(client, db, account):
+    login = client.post("/api/login", json={"email": account["email"], "password": account["password"]})
+    assert login.status_code == 200
+    token = login.get_json()["token"]
+
+    me = client.get("/api/me", headers=auth(token))
+    assert me.status_code == 200
+    profile = me.get_json()
+    assert profile["email"] == account["email"]
+    assert profile["emergency_contact"]["email"] == "contact@example.invalid"
+    assert "password_hash" not in profile
+
+    update = client.put(
+        "/api/update_profile",
+        headers=auth(token),
+        json={"email": account["email"],
+              "emergency_contact": {"name": "New Contact", "email": "new@example.invalid"}},
+    )
+    assert update.status_code == 200, update.get_data(as_text=True)
+    stored = db.users.find_one({"email": account["email"]})
+    assert stored["emergency_contact"]["email"] == "new@example.invalid"
+
+    wrong = client.post("/api/login", json={"email": account["email"], "password": "not it"})
+    assert wrong.status_code == 401
+    taken = client.post("/api/signup", json={
+        "email": account["email"], "password": "x",
+        "emergency_contact": {"name": "C", "email": "c@example.invalid"},
+    })
+    assert taken.status_code == 409
+
+
+def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, account):
+    resp = client.post(
+        "/api/report_audio",
+        headers=auth(account["token"]),
+        json={"transcript": "Someone pulled a gun and took my phone", "lat": 37.8060, "lon": -122.2680},
+    )
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body["incident_type"] == "ROBBERY"
+    # SMTP is switched off, so the contact is not emailed.
+    assert body["contact_notified"] is False
+
+    user = db.users.find_one({"email": account["email"]})
+    saved = db.incident_reports.find_one({"user_id": user["_id"]})
+    assert saved["incident_type"] == "ROBBERY"
+    assert saved["location"] == {"lat": 37.8060, "lon": -122.2680}
+
+    points = client.get("/api/heatmap_data").get_json()
+    assert any(
+        p["geometry"]["coordinates"] == [-122.2680, 37.8060] and p["properties"]["type"] == "ROBBERY"
+        for p in points
+    )
