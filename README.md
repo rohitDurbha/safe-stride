@@ -109,9 +109,19 @@ The `atlas-check` CI job uses the `MONGO_URI` secret only to ping the cluster, l
 
 The Gemini smoke test sends one sample report to the real Gemini API. It only runs when you ask for it with `python -m pytest -m live` and `GOOGLE_API_KEY` is set, and CI runs it with the repository secret after the unit tests pass. It calls Gemini without the keyword fallback, so a bad key, a retired model name or an exhausted quota shows up as a failure instead of a silent switch to keywords. Both live jobs are skipped when the secrets are not available to the run, such as on pull requests from forks.
 
+### Browser check of the live site
+
+`.github/scripts/browser_check.py` opens the live site in headless Chromium the way a visitor would. On a phone sized screen it waits for the map and its tiles, checks that nothing is wider than the screen, picks Oakland City Hall and Lake Merritt in the directions card, asks the real backend for a daytime route and waits for the route card and the drawn line, then turns on the heatmap and waits for its hotspots. On a desktop sized screen it opens the sign in page, the profile page without an account (which should send you to sign in) and an unknown path. An uncaught error, a console error, a failed request to the site or a map with no working tiles fails the run. The two address suggestions are answered by the check itself, so it never sends searches to the public Nominatim server, and nothing it does writes to the database. The deploy workflow runs it after every deploy and the Live check workflow runs it every morning. To run it yourself:
+
+```sh
+pip install -r .github/scripts/requirements-browser.txt
+python -m playwright install chromium
+python .github/scripts/browser_check.py https://safe-stride-seven.vercel.app
+```
+
 ## Hosting
 
-Everything runs on one free Vercel project with no payment method attached. The React app is served as static files, and the Flask backend runs as a Python function at `/api` (`api/index.py`), so the browser calls the same site and only the backend ever sees a secret. Every push to `main` runs `.github/workflows/deploy.yml`, which tests the backend and the frontend, downloads and packs the Oakland street graph (cached between runs), deploys with `vercel deploy --prod`, checks that the page loads, and asks the live backend for a walking route in downtown Oakland, and then runs `.github/scripts/live_check.py` against every endpoint. The Live check workflow runs the same probe every morning and from the Actions tab. Every request it sends is read only or must be refused, so it never writes to the database.
+Everything runs on one free Vercel project with no payment method attached. The React app is served as static files, and the Flask backend runs as a Python function at `/api` (`api/index.py`), so the browser calls the same site and only the backend ever sees a secret. Every push to `main` runs `.github/workflows/deploy.yml`, which tests the backend and the frontend, downloads and packs the Oakland street graph (cached between runs), deploys with `vercel deploy --prod`, checks that the page loads, and asks the live backend for a walking route in downtown Oakland, then runs `.github/scripts/live_check.py` against every endpoint and walks through the site in a browser with `.github/scripts/browser_check.py`. The Live check workflow runs both every morning and from the Actions tab. Every request it sends is read only or must be refused, so it never writes to the database.
 
 | Repository secret | Purpose |
 | --- | --- |

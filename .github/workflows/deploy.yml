@@ -151,3 +151,9 @@ jobs:
           exit 1
       - name: Probe every live endpoint
         run: python .github/scripts/live_check.py "$SITE_URL"
+      - name: Install Playwright and Chromium
+        run: |
+          pip install -r .github/scripts/requirements-browser.txt
+          python -m playwright install --with-deps chromium
+      - name: Walk through the live site in a browser
+        run: python .github/scripts/browser_check.py "$SITE_URL"
