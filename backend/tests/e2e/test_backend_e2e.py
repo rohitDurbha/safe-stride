@@ -17,6 +17,7 @@ import importlib.util
 import os
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import networkx as nx
@@ -161,13 +162,36 @@ def test_a_route_through_the_grid_compares_with_the_shortest_path(client):
     assert summary["distance_m"] <= 1.5 * summary["shortest_distance_m"] + 1
 
 
-def test_the_heatmap_reads_the_seeded_crimes(client, db):
+def test_the_heatmap_counts_every_seeded_crime(client, db):
     resp = client.get("/api/heatmap_data")
     assert resp.status_code == 200
     points = resp.get_json()
-    assert len(points) >= 100
-    lon, lat = points[0]["geometry"]["coordinates"]
+    cells = [p for p in points if "count" in p["properties"]]
+    assert len(cells) >= 100
+    lon, lat = cells[0]["geometry"]["coordinates"]
     assert -122.4 < lon < -122.1 and 37.6 < lat < 37.9
+    # The busiest cell is first and stands for many crimes, which the old
+    # 150 row sample could never show.
+    assert cells[0]["properties"]["count"] >= 20
+    assert cells[0]["properties"]["intensity"] == 1.0
+
+
+def test_the_newest_report_shows_even_with_many_older_ones(client, db, account):
+    user = db.users.find_one({"email": account["email"]})
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    db.incident_reports.insert_many([
+        {"incident_type": "VANDALISM", "location": {"lat": 37.79, "lon": -122.25},
+         "timestamp": old, "user_id": user["_id"]}
+        for _ in range(150)
+    ])
+    resp = client.post(
+        "/api/report_audio",
+        headers=auth(account["token"]),
+        json={"transcript": "Someone smashed a car window", "lat": 37.8071, "lon": -122.2691},
+    )
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    points = client.get("/api/heatmap_data").get_json()
+    assert any(p["geometry"]["coordinates"] == [-122.2691, 37.8071] for p in points)
 
 
 def test_sign_up_log_in_and_update_the_profile(client, db, account):

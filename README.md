@@ -8,7 +8,7 @@ SafeStride suggests safer walking routes around Oakland by weighting streets wit
 
 - Finds a walking route between two Oakland addresses that passes less reported crime than the plain shortest path, while never asking you to walk more than one and a half times as far.
 - Scores the walk for the time of day, so a night route leans harder on night time incidents and on streets OpenStreetMap marks as lit.
-- Shows a heatmap of recent crimes from the Oakland dataset together with the reports people file in the app.
+- Shows a heatmap of where crime clusters in Oakland, counted over every record in the dataset in block sized cells, together with the newest reports people file in the app.
 - Lets a signed in user speak an incident report, which is classified into an Oakland crime category, added to the map right away and emailed to the emergency contact saved on their account.
 
 ## Project layout

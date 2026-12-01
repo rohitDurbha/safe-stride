@@ -6,7 +6,7 @@ from geopy.geocoders import Nominatim
 from accounts import TokenSigner, create_accounts_blueprint
 from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
 from geocoding import EndpointError, resolve_endpoints
-from heatmap import heatmap_points
+from heatmap import crime_cells, heatmap_points
 from mailer import send_email
 from report_classifier import classify_incident
 from reports import create_reports_blueprint
@@ -33,10 +33,18 @@ mongo = PyMongo(app)
 
 # Score every street from the crime dataset plus the reports people have
 # already sent, so reported incidents still count after a restart.
-crime_docs = mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1})
+crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
 report_docs = mongo.db.incident_reports.find({}, {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1})
 scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
 print(f"Scored {scored} street segments from crime data")
+
+# The heatmap counts the same crimes per grid cell once here, so each request
+# only has to read the newest reports.
+heatmap_cells = crime_cells(crime_docs)
+del crime_docs
+print(f"Heatmap has {len(heatmap_cells)} crime cells")
+
+HEATMAP_REPORTS = 100
 
 
 signer = TokenSigner(get_secret_key(), get_jwt_expiration())
@@ -49,12 +57,6 @@ def rescore_report(lon, lat, incident_type):
 
 
 app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_incident, rescore_report, send_email))
-
-
-@app.route("/home", methods=['GET'])
-def home():
-    return jsonify({"message": "Sai Pranav"})
-
 
 
 @app.route("/safe_path", methods=["GET"])
@@ -87,22 +89,13 @@ def get_route():
         return jsonify({"error": f"Error finding path: {str(e)}"}), 500
 
 
-@app.route("/crimes", methods=["GET"])
-def get_crimes():
-    crimes = list(mongo.db.crimes.find({}, {"_id": 0}))
-    return jsonify(crimes)
-
 @app.route("/heatmap_data", methods=["GET"])
 def heatmap_data():
-    # Records with a missing location are skipped, so ask only for ones that have one.
-    crimes = mongo.db.crimes.find(
-        {"Location": {"$type": "string"}},
-        {"_id": 0, "CRIMETYPE": 1, "Location": 1},
-    ).limit(150)
+    # Newest reports first, so a fresh report always shows up on the map.
     reports = mongo.db.incident_reports.find(
         {}, {"_id": 0, "incident_type": 1, "location": 1}
-    ).limit(100)
-    return jsonify(heatmap_points(crimes, reports))
+    ).sort("timestamp", -1).limit(HEATMAP_REPORTS)
+    return jsonify(heatmap_points(heatmap_cells, reports))
 
 if __name__ == "__main__":
     app.run(debug=True)

@@ -60,3 +60,23 @@ def test_run_reports_each_failure(capsys):
     assert [problem is None for _, problem in results] == [True, False]
     out = capsys.readouterr().out
     assert "ok   GET  /" in out and "FAIL GET  /api/me" in out
+
+
+def test_heatmap_needs_hotspots_counted_over_the_dataset():
+    check = check_named("heatmap")
+
+    def reply(counts):
+        points = [{"properties": {"count": c, "intensity": 0.5}} for c in counts]
+        points.append({"properties": {"type": "ROBBERY", "intensity": 0.9}})
+        return Response(200, json.dumps(points).encode())
+
+    assert live_check.evaluate(check, reply([40] + [8] * 60)) is None
+    assert live_check.evaluate(check, reply([3] * 10)) == "only 10 crime hotspots in the reply"
+    assert live_check.evaluate(check, reply([2] * 60)) == "no hotspot holds more than a handful of crimes"
+    assert live_check.evaluate(check, Response(200, b"{}")) == "reply is not a JSON list"
+
+
+def test_the_crimes_dump_must_be_gone():
+    check = check_named("full crimes dump is gone")
+    assert live_check.evaluate(check, Response(404, b"")) is None
+    assert "answered 200" in live_check.evaluate(check, Response(200, b"[]"))

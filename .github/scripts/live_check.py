@@ -61,11 +61,25 @@ def is_list(resp: Response) -> str | None:
     return None if isinstance(resp.json(), list) else "reply is not a JSON list"
 
 
+def has_hotspots(resp: Response) -> str | None:
+    """The heatmap must send crime hotspots counted over the whole dataset."""
+    points = resp.json()
+    if not isinstance(points, list):
+        return "reply is not a JSON list"
+    counts = [p.get("properties", {}).get("count") for p in points if isinstance(p, dict)]
+    counts = [c for c in counts if isinstance(c, int)]
+    if len(counts) < 50:
+        return f"only {len(counts)} crime hotspots in the reply"
+    if max(counts) < 10:
+        return "no hotspot holds more than a handful of crimes"
+    return None
+
+
 CHECKS = [
     Check("home page", "GET", "/", (200,), content=has_app_shell),
     Check("login page", "GET", "/login", (200,), content=has_app_shell),
     Check("route", "GET", f"/api/safe_path?{ROUTE_QUERY}", (200,), content=has_route, timeout=300),
-    Check("heatmap", "GET", "/api/heatmap_data", (200,), content=is_list, timeout=120),
+    Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
     Check("login with an unknown email", "POST", "/api/login", (401,),
           body={"email": "nobody-live-check@example.invalid", "password": "wrong"}),
     Check("login with an empty body", "POST", "/api/login", (400, 401), body={}),
@@ -76,6 +90,7 @@ CHECKS = [
     Check("profile update without a token", "PUT", "/api/update_profile", (401,), body={}),
     Check("incident report without a token", "POST", "/api/report_audio", (401,), body={}),
     Check("unauthenticated add_user route is gone", "POST", "/api/add_user", (404, 405), body={}),
+    Check("full crimes dump is gone", "GET", "/api/crimes", (404,)),
 ]
 
 
