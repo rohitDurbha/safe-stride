@@ -247,3 +247,28 @@ def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, accou
         p["geometry"]["coordinates"] == [-122.2680, 37.8060] and p["properties"]["type"] == "ROBBERY"
         for p in points
     )
+
+
+def test_the_gemini_budget_is_shared_through_the_real_database(db):
+    """Two copies of the budget, like two Vercel instances, share one allowance."""
+    from datetime import timedelta
+
+    from gemini_budget import GeminiBudget
+
+    usage = db[f"api_usage_{uuid.uuid4().hex[:8]}"]
+    now = datetime(2026, 12, 2, 18, 30, tzinfo=timezone.utc)
+    first = GeminiBudget(usage, daily_requests=3, minute_requests=2, daily_tokens=5_000, now=lambda: now)
+    second = GeminiBudget(usage, daily_requests=3, minute_requests=2, daily_tokens=5_000, now=lambda: now)
+    try:
+        assert first.reserve() and second.reserve()
+        assert not first.reserve()  # the minute is full for both
+        assert usage.find_one({"_id": "gemini:day:2026-12-02"})["requests"] == 2
+
+        later = now + timedelta(minutes=1)
+        first.now = second.now = lambda: later
+        assert second.reserve()
+        assert not first.reserve()  # three requests is the whole day
+
+        assert any("expireAfterSeconds" in i for i in usage.index_information().values())
+    finally:
+        usage.drop()

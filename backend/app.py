@@ -7,6 +7,7 @@ from accounts import TokenSigner, create_accounts_blueprint
 from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
 from geocoding import EndpointError, resolve_endpoints
 from heatmap import crime_cells, heatmap_points
+from gemini_budget import GeminiBudget
 from mailer import send_email
 from report_classifier import classify_incident
 from reports import create_reports_blueprint
@@ -56,7 +57,16 @@ def rescore_report(lon, lat, incident_type):
     print(f"Graph updated, {updated} street segments rescored.")
 
 
-app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_incident, rescore_report, send_email))
+# Every running copy of the function shares one Gemini allowance through
+# this collection, so a busy day falls back to keywords instead of 429s.
+gemini_budget = GeminiBudget(mongo.db.api_usage)
+
+
+def classify_report(transcript):
+    return classify_incident(transcript, budget=gemini_budget)
+
+
+app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_report, rescore_report, send_email))
 
 
 @app.route("/safe_path", methods=["GET"])

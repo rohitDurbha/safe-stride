@@ -34,6 +34,9 @@ jobs:
       SMTP_USER: ${{ secrets.SMTP_USER }}
       SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      GEMINI_DAILY_REQUESTS: ${{ vars.GEMINI_DAILY_REQUESTS }}
+      GEMINI_MINUTE_REQUESTS: ${{ vars.GEMINI_MINUTE_REQUESTS }}
+      GEMINI_DAILY_TOKENS: ${{ vars.GEMINI_DAILY_TOKENS }}
       # The CARTO basemap key ends up in the browser's tile requests, so it is
       # a build setting. Restrict it to the site's host in the CARTO dashboard.
       CARTO_KEY: ${{ secrets.VITE_CARTO_API_KEY || secrets.CARTO_API_KEY }}
@@ -97,7 +100,8 @@ jobs:
           # Runtime settings for the backend function. Empty optional ones are
           # left out so the server falls back to its defaults.
           envs=(--env "MONGO_URI=$MONGO_URI" --env "SECRET_KEY=$SECRET_KEY" --env "CORS_ORIGINS=$SITE_URL")
-          for name in GOOGLE_API_KEY SMTP_USER SMTP_PASSWORD GEMINI_MODEL; do
+          for name in GOOGLE_API_KEY SMTP_USER SMTP_PASSWORD GEMINI_MODEL \
+              GEMINI_DAILY_REQUESTS GEMINI_MINUTE_REQUESTS GEMINI_DAILY_TOKENS; do
             if [ -n "${!name}" ]; then envs+=(--env "$name=${!name}"); fi
           done
           builds=(--build-env VITE_API_URL=/api)

@@ -60,6 +60,7 @@ The backend reads its settings from `backend/.env`, which git ignores so your cr
 | `JWT_EXPIRATION` | No | Login token lifetime in seconds, which defaults to 3600 |
 | `GOOGLE_API_KEY` | No | Google AI Studio key for the incident classifier, and reports are classified with keyword rules when it is empty |
 | `GEMINI_MODEL` | No | Gemini model for the incident classifier, which defaults to the free tier `gemini-3.1-flash-lite` |
+| `GEMINI_DAILY_REQUESTS`, `GEMINI_MINUTE_REQUESTS`, `GEMINI_DAILY_TOKENS` | No | How much of the Gemini free tier the app may spend, which defaults to 200 requests a day, 10 a minute and 300,000 tokens a day |
 | `SMTP_HOST`, `SMTP_PORT` | No | Outgoing mail server, which defaults to Gmail on port 587 |
 | `SMTP_USER`, `SMTP_PASSWORD` | No | Mail account and app password for emergency contact alerts, and alerts are skipped when either one is empty |
 | `SMTP_SENDER` | No | Display address for alerts, which falls back to `SMTP_USER` |
@@ -145,6 +146,10 @@ Reports are saved in MongoDB and replayed into the graph when the server starts,
 ## How reports are classified
 
 When someone sends a spoken report, `backend/report_classifier.py` asks Gemini to match the transcript against the Oakland crime categories and keeps the answer with the highest confidence. If `GOOGLE_API_KEY` is not set, or the Gemini call fails, or the reply is not valid JSON, the backend falls back to the keyword rules in `backend/keyword_classifier.py`. Those rules check the most specific and serious categories first, so a report about someone pulling a gun to take a phone is filed as a robbery and a stolen car is not filed as petty theft. A report that matches no rule is saved as `UNKNOWN`, which means the app keeps working offline and in tests without any API key.
+
+### Staying inside the Gemini free tier
+
+The Gemini key is on the free tier, and `gemini-3.1-flash-lite` is free of charge there. Google publishes each model's free tier requests per minute, tokens per minute and requests per day only in the AI Studio dashboard, so the app keeps to conservative limits of its own until those numbers are confirmed. Every report is one request of about 1,000 input tokens (the route caps transcripts at 2,000 characters), the reply is capped at 300 output tokens and thinking stays at the minimal level. Before each call `backend/gemini_budget.py` reserves a slot in the `api_usage` collection with one atomic MongoDB update, so every running copy of the Vercel function shares one allowance of 200 requests a day (reset at midnight Pacific, like Google's quota), 10 a minute and 300,000 tokens a day. A report that arrives once the allowance is spent is classified with the keyword rules instead of meeting a 429 error. Each call prints a line such as `Gemini tokens prompt=912 output=38 thinking=0 total=950 today=4210/300000 tokens 5/200 requests` to the function log, and the Gemini smoke test prints the same counts in the CI log.
 
 ## Interface
 

@@ -4,17 +4,28 @@ The classifier asks Gemini, through the google-genai SDK, to score a
 transcript against the known Oakland crime categories and return JSON that
 matches a fixed schema. The model name comes from the GEMINI_MODEL setting.
 
-When no GOOGLE_API_KEY is set, or the Gemini call fails or returns something
-that is not valid JSON, the transcript is classified with the offline keyword
-rules in keyword_classifier instead.
+When no GOOGLE_API_KEY is set, the free tier budget in gemini_budget is used
+up, or the Gemini call fails or returns something that is not valid JSON, the
+transcript is classified with the offline keyword rules in keyword_classifier
+instead.
+
+Each call is sized for the free tier. The transcript is capped at 2000
+characters by the report route, which with the prompt and schema comes to
+about 1,000 input tokens. The reply is a short JSON list, so output is capped
+at MAX_OUTPUT_TOKENS and thinking is kept at the minimal level. The tokens
+every call used are printed, so overuse shows up in the function logs.
 """
 import json
 import os
 
 import config  # noqa: F401  (loads backend/.env before the settings are read)
+from gemini_budget import usage_counts
 from keyword_classifier import keyword_category
 
 DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+# A reply naming a few categories is under 100 tokens, so this leaves room
+# without letting one call spend much of the daily token allowance.
+MAX_OUTPUT_TOKENS = 300
 UNKNOWN = "UNKNOWN"
 
 CRIME_CATEGORIES = (
@@ -113,34 +124,47 @@ def _is_json_reply(text):
         return False
 
 
-def request_gemini_reply(transcript: str, client) -> str:
-    """Send one transcript to Gemini and return the raw reply text.
+def request_gemini(transcript: str, client):
+    """Send one transcript to Gemini and return the raw response.
 
     Errors are not caught here, so callers can tell a real Gemini answer
-    apart from a fallback. classify_incident wraps this with the keyword
-    rules, and the live smoke test calls it directly.
+    apart from a fallback. classify_incident wraps this with the budget and
+    the keyword rules, and the live smoke test calls request_gemini_reply.
     """
     from google.genai import types
 
-    response = client.models.generate_content(
+    return client.models.generate_content(
         model=gemini_model(),
         contents=PROMPT_TEMPLATE.format(transcript=transcript.strip()),
         config=types.GenerateContentConfig(
             temperature=0,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL),
             response_mime_type="application/json",
             response_json_schema=RESPONSE_SCHEMA,
         ),
     )
+
+
+def request_gemini_reply(transcript: str, client) -> str:
+    """Send one transcript to Gemini, log its tokens and return the reply text."""
+    response = request_gemini(transcript, client)
+    counts = usage_counts(getattr(response, "usage_metadata", None))
+    print(
+        f"Gemini model {gemini_model()} used prompt={counts['prompt']} "
+        f"output={counts['output']} thinking={counts['thinking']} total={counts['total']} tokens"
+    )
     return response.text or ""
 
 
-def classify_incident(transcript: str, client=None) -> str:
+def classify_incident(transcript: str, client=None, budget=None) -> str:
     """Return the most likely crime category for a transcript.
 
-    Gemini is used when a key is configured. When it is not, or the call
-    fails, or the reply is not a JSON object, the keyword rules decide.
-    A valid Gemini reply that names no known category stays UNKNOWN, since
-    the model has already judged that nothing fits.
+    Gemini is used when a key is configured and the budget (a GeminiBudget,
+    when one is given) still has room. When it does not, or the call fails,
+    or the reply is not a JSON object, the keyword rules decide. A valid
+    Gemini reply that names no known category stays UNKNOWN, since the model
+    has already judged that nothing fits.
     """
     if not transcript or not transcript.strip():
         return UNKNOWN
@@ -150,12 +174,27 @@ def classify_incident(transcript: str, client=None) -> str:
         print("GOOGLE_API_KEY is not set, so the report was classified with keywords.")
         return keyword_category(transcript)
 
+    if budget is not None and not budget.reserve():
+        print("The Gemini free tier budget is used up, so the report was classified with keywords.")
+        return keyword_category(transcript)
+
     try:
-        text = request_gemini_reply(transcript, client)
+        response = request_gemini(transcript, client)
     except Exception as error:  # network errors, quota limits, bad keys
         print("Gemini classification failed, so keywords were used instead:", error)
         return keyword_category(transcript)
 
+    usage = getattr(response, "usage_metadata", None)
+    if budget is not None:
+        try:
+            budget.record(usage)
+        except Exception as error:
+            print("Could not record Gemini token use:", error)
+    else:
+        counts = usage_counts(usage)
+        print(f"Gemini used {counts['total']} tokens")
+
+    text = response.text or ""
     if not _is_json_reply(text):
         print("Gemini returned a reply that is not JSON, so keywords were used instead.")
         return keyword_category(transcript)

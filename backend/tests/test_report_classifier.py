@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +9,10 @@ import report_classifier as rc
 class FakeResponse:
     def __init__(self, text):
         self.text = text
+        self.usage_metadata = SimpleNamespace(
+            prompt_token_count=900, candidates_token_count=40,
+            thoughts_token_count=0, total_token_count=940,
+        )
 
 
 class FakeModels:
@@ -49,6 +54,54 @@ def test_requests_json_output_that_follows_the_schema(monkeypatch):
     assert call["config"].response_mime_type == "application/json"
     assert call["config"].response_json_schema == rc.RESPONSE_SCHEMA
     assert call["config"].temperature == 0
+
+
+def test_each_call_is_capped_for_the_free_tier():
+    client = FakeClient(reply(("VANDALISM", 0.8)))
+    rc.classify_incident("a car window was smashed", client=client)
+
+    config = client.models.calls[0]["config"]
+    assert config.max_output_tokens == rc.MAX_OUTPUT_TOKENS <= 512
+    assert config.thinking_config.thinking_level.value == "MINIMAL"
+
+
+class FakeBudget:
+    def __init__(self, allow=True):
+        self.allow = allow
+        self.recorded = []
+
+    def reserve(self):
+        return self.allow
+
+    def record(self, usage):
+        self.recorded.append(usage.total_token_count)
+
+
+def test_a_used_up_budget_skips_gemini_and_uses_keywords():
+    client = FakeClient(reply(("ROBBERY", 0.9)))
+    assert rc.classify_incident("someone is following me", client=client,
+                                budget=FakeBudget(allow=False)) == "THREATS"
+    assert client.models.calls == []
+
+
+def test_tokens_are_recorded_against_the_budget():
+    budget = FakeBudget()
+    client = FakeClient(reply(("ROBBERY", 0.9)))
+    assert rc.classify_incident("someone grabbed my bag", client=client, budget=budget) == "ROBBERY"
+    assert budget.recorded == [940]
+
+
+def test_a_failed_call_records_no_tokens():
+    budget = FakeBudget()
+    client = FakeClient(error=RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert rc.classify_incident("someone is following me", client=client, budget=budget) == "THREATS"
+    assert budget.recorded == []
+
+
+def test_request_reply_logs_tokens(capsys):
+    client = FakeClient(reply(("ROBBERY", 0.9)))
+    rc.request_gemini_reply("someone grabbed my bag", client)
+    assert "prompt=900 output=40 thinking=0 total=940 tokens" in capsys.readouterr().out
 
 
 def test_model_defaults_to_the_free_tier_flash_model(monkeypatch):
