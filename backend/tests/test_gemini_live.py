@@ -51,6 +51,7 @@ def request_with_retries(client):
         try:
             return rc.request_gemini_reply(SAMPLE_REPORT, client)
         except errors.ServerError as exc:
+            print(f"Gemini answered {exc.code} on try {attempt}: {exc.message}")
             if attempt == SERVER_RETRIES:
                 pytest.skip(f"Gemini kept answering {exc.code} after {attempt} tries, so the check was skipped.")
             time.sleep(RETRY_DELAY_SECONDS * attempt)

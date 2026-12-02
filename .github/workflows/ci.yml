@@ -134,4 +134,4 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Send one sample report to Gemini
         if: steps.key.outputs.present == 'true'
-        run: python -m pytest -m live -s
+        run: python -m pytest -m live -s -rs
