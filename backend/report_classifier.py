@@ -11,7 +11,7 @@ instead.
 
 Each call is sized for the free tier. The transcript is capped at 2000
 characters by the report route, which with the prompt and schema comes to
-about 1,000 input tokens. The reply is a short JSON list, so output is capped
+at most about 600 input tokens. The reply is a short JSON list, so output is capped
 at MAX_OUTPUT_TOKENS and thinking is kept at the minimal level. The tokens
 every call used are printed, so overuse shows up in the function logs.
 """
