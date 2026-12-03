@@ -1,3 +1,8 @@
+import time
+
+# Started before the heavy imports below, so /health can report how long they took.
+_BOOT_STARTED = time.perf_counter()
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from flask_pymongo import PyMongo
@@ -13,6 +18,10 @@ from report_classifier import classify_incident
 from reports import create_reports_blueprint
 from routing import SafetyRouter, crimes_from_records, is_night, local_now
 from street_graph import load_street_graph
+from timing import Timer
+
+startup = Timer()
+startup.add("import modules", time.perf_counter() - _BOOT_STARTED)
 
 # Stop right away when a required setting is missing, before the slow
 # street graph load below.
@@ -21,9 +30,11 @@ check_required_settings()
 # === Street graph and safety scores ===
 # Read the walking graph from the file baked into the image (or built on the
 # first local start) instead of downloading it from OpenStreetMap every time.
-streets, _graph_source = load_street_graph()
+with startup.phase("read packed street graph"):
+    streets, _graph_source = load_street_graph()
 G = streets.graph
-router = SafetyRouter.from_pack(streets)
+with startup.phase("build router"):
+    router = SafetyRouter.from_pack(streets)
 
 # === Flask Setup ===
 app = Flask(__name__)
@@ -34,15 +45,18 @@ mongo = PyMongo(app)
 
 # Score every street from the crime dataset plus the reports people have
 # already sent, so reported incidents still count after a restart.
-crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
-report_docs = mongo.db.incident_reports.find({}, {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1})
-scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
+with startup.phase("read crimes and reports from MongoDB"):
+    crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
+    report_docs = list(mongo.db.incident_reports.find({}, {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}))
+with startup.phase("score streets"):
+    scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
 print(f"Scored {scored} street segments from crime data")
 
 # The heatmap counts the same crimes per grid cell once here, so each request
 # only has to read the newest reports.
-heatmap_cells = crime_cells(crime_docs)
-del crime_docs
+with startup.phase("count heatmap cells"):
+    heatmap_cells = crime_cells(crime_docs)
+del crime_docs, report_docs
 print(f"Heatmap has {len(heatmap_cells)} crime cells")
 
 HEATMAP_REPORTS = 100
@@ -67,6 +81,24 @@ def classify_report(transcript):
 
 
 app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_report, rescore_report, send_email))
+
+STARTED_AT = time.monotonic()
+print("Startup took " + ", ".join(f"{name} {seconds:.2f}s" for name, seconds in startup.phases))
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    """How long this instance took to start and how long it has been up.
+
+    Holds no secrets. The live checks print it, so a slow first route can be
+    traced to the phase that caused it on the real function.
+    """
+    return jsonify({
+        "status": "ok",
+        "uptime_seconds": round(time.monotonic() - STARTED_AT, 1),
+        "startup_seconds": startup.as_dict(),
+        "startup_total_seconds": round(startup.total(), 2),
+    })
 
 
 @app.route("/safe_path", methods=["GET"])

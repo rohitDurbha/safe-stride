@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import importlib
 import sys
-import time
-from contextlib import contextmanager
 from pathlib import Path
+
+from timing import Timer
 
 # The start and end of the route the live checks ask for, downtown Oakland.
 ROUTE_START = (37.8044, -122.2712)
@@ -25,32 +25,6 @@ ROUTE_END = (37.8100, -122.2620)
 
 # Heavy modules app.py pulls in before it serves anything, slowest last.
 IMPORTS = ("numpy", "shapely", "pyproj", "networkx", "flask", "pymongo", "google.genai")
-
-
-class Timer:
-    def __init__(self, clock=time.perf_counter):
-        self.clock = clock
-        self.phases: list[tuple[str, float]] = []
-
-    @contextmanager
-    def phase(self, name):
-        start = self.clock()
-        try:
-            yield
-        finally:
-            self.phases.append((name, self.clock() - start))
-
-    def total(self, upto=None):
-        names = [n for n, _ in self.phases]
-        stop = names.index(upto) + 1 if upto in names else len(names)
-        return sum(s for _, s in self.phases[:stop])
-
-    def report(self, cold_until=None):
-        width = max((len(n) for n, _ in self.phases), default=0)
-        lines = [f"{name.ljust(width)}  {seconds:6.2f}s" for name, seconds in self.phases]
-        if cold_until:
-            lines.append(f"{'cold start through ' + cold_until:<{width}}  {self.total(cold_until):6.2f}s")
-        return "\n".join(lines)
 
 
 def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):

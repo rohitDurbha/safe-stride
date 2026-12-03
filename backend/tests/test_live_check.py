@@ -80,3 +80,34 @@ def test_the_crimes_dump_must_be_gone():
     check = check_named("full crimes dump is gone")
     assert live_check.evaluate(check, Response(404, b"")) is None
     assert "answered 200" in live_check.evaluate(check, Response(200, b"[]"))
+
+
+def test_health_needs_startup_timings_and_prints_them_slowest_first(capsys):
+    check = check_named("backend startup timings")
+    body = {
+        "status": "ok",
+        "uptime_seconds": 0.4,
+        "startup_seconds": {"import modules": 1.2, "read crimes and reports from MongoDB": 4.5},
+        "startup_total_seconds": 5.7,
+    }
+    good = Response(200, json.dumps(body).encode())
+    assert live_check.evaluate(check, good) is None
+    assert live_check.evaluate(check, Response(200, b'{"status": "ok"}')) == "reply has no startup timings"
+    assert live_check.evaluate(check, Response(200, b"[]")) == "reply has no ok status"
+
+    live_check.run("https://example.test", [check], lambda base, c: good)
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].strip() == "startup 5.7s, up 0.4s"
+    assert out[2].strip() == "4.50s  read crimes and reports from MongoDB"
+    assert out[3].strip() == "1.20s  import modules"
+
+
+def test_health_comes_right_after_the_route_that_pays_for_the_cold_start():
+    names = [c.name for c in live_check.CHECKS]
+    assert names.index("backend startup timings") == names.index("route") + 1
+
+
+def test_a_failing_check_prints_no_details(capsys):
+    check = check_named("backend startup timings")
+    live_check.run("https://example.test", [check], lambda base, c: Response(500, b"boom"))
+    assert len(capsys.readouterr().out.splitlines()) == 1

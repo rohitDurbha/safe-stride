@@ -45,6 +45,8 @@ class Check:
     headers: dict = field(default_factory=dict)
     content: Callable[[Response], str | None] | None = None
     timeout: float = 30
+    # Extra lines printed under a passing check, such as startup timings.
+    details: Callable[[Response], list[str]] | None = None
 
 
 def has_app_shell(resp: Response) -> str | None:
@@ -75,10 +77,33 @@ def has_hotspots(resp: Response) -> str | None:
     return None
 
 
+def has_startup_timings(resp: Response) -> str | None:
+    data = resp.json()
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        return "reply has no ok status"
+    phases = data.get("startup_seconds")
+    if not isinstance(phases, dict) or not phases:
+        return "reply has no startup timings"
+    return None
+
+
+def startup_lines(resp: Response) -> list[str]:
+    """Show where this function instance spent its startup, slowest first."""
+    data = resp.json() or {}
+    phases = data.get("startup_seconds") or {}
+    ranked = sorted(phases.items(), key=lambda item: item[1], reverse=True)
+    lines = [f"startup {data.get('startup_total_seconds')}s, up {data.get('uptime_seconds')}s"]
+    lines += [f"{seconds:6.2f}s  {name}" for name, seconds in ranked]
+    return lines
+
+
 CHECKS = [
     Check("home page", "GET", "/", (200,), content=has_app_shell),
     Check("login page", "GET", "/login", (200,), content=has_app_shell),
     Check("route", "GET", f"/api/safe_path?{ROUTE_QUERY}", (200,), content=has_route, timeout=300),
+    # Right after the first route, so it reports the cold start that route paid for.
+    Check("backend startup timings", "GET", "/api/health", (200,), content=has_startup_timings,
+          details=startup_lines),
     Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
     Check("login with an unknown email", "POST", "/api/login", (401,),
           body={"email": "nobody-live-check@example.invalid", "password": "wrong"}),
@@ -131,6 +156,9 @@ def run(base: str, checks=CHECKS, fetcher=fetch) -> list[tuple[Check, str | None
         mark = "ok  " if problem is None else "FAIL"
         print(f"{mark} {check.method:<4} {check.path.split('?')[0]:<22} {resp.status} "
               f"{resp.seconds:5.1f}s  {check.name}" + (f"  ({problem})" if problem else ""))
+        if problem is None and check.details:
+            for line in check.details(resp):
+                print(f"       {line}")
         results.append((check, problem))
     return results
 
