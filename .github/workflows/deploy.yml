@@ -82,6 +82,11 @@ jobs:
         with:
           path: backend/cache/oakland_walk.pkl.gz
           key: ${{ steps.graph-cache.outputs.cache-primary-key }}
+      # Prints how long each part of a cold start takes on the real graph, so
+      # a slow first route on the live site can be traced to one phase.
+      - name: Time a backend cold start
+        working-directory: backend
+        run: python startup_profile.py
 
       - uses: actions/setup-node@v4
         with:
