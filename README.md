@@ -65,6 +65,7 @@ The backend reads its settings from `backend/.env`, which git ignores so your cr
 | `SMTP_USER`, `SMTP_PASSWORD` | No | Mail account and app password for emergency contact alerts, and alerts are skipped when either one is empty |
 | `SMTP_SENDER` | No | Display address for alerts, which falls back to `SMTP_USER` |
 | `STREET_GRAPH_PATH` | No | Where the cached Oakland walking graph is stored, which defaults to `backend/cache/oakland_walk.pkl.gz` |
+| `CRIME_INDEX_PATH` | No | Where the crimes matched to streets are stored, which defaults to `backend/cache/oakland_crime_index.pkl.gz`. Without the file the server reads every crime from MongoDB on start |
 
 If `MONGO_URI` or `SECRET_KEY` is missing, the server stops right away with a message that names each missing variable, so you never wait for the Oakland street graph to download only to hit a configuration error. It also refuses placeholder secrets such as `dev_key`, and you can generate a proper one with this command.
 
@@ -72,7 +73,7 @@ If `MONGO_URI` or `SECRET_KEY` is missing, the server stops right away with a me
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The first start downloads the Oakland walking graph from OpenStreetMap, which takes a few minutes, and saves a packed copy to `backend/cache/oakland_walk.pkl.gz`. Every later start reads that file in seconds. Building it needs the packages in `backend/requirements-build.txt` (osmnx and geopandas), which `requirements-dev.txt` already includes, and you can build it ahead of time with `python street_graph.py` from the `backend` folder. The server itself only needs `backend/requirements.txt`.
+The first start downloads the Oakland walking graph from OpenStreetMap, which takes a few minutes, and saves a packed copy to `backend/cache/oakland_walk.pkl.gz`. Every later start reads that file in seconds. Building it needs the packages in `backend/requirements-build.txt` (osmnx and geopandas), which `requirements-dev.txt` already includes, and you can build it ahead of time with `python street_graph.py` from the `backend` folder. The server itself only needs `backend/requirements.txt`. After the graph exists, `python crime_index.py` matches every crime in `crime_rate.csv` to its nearby streets and saves `backend/cache/oakland_crime_index.pkl.gz`, so later starts skip reading the crimes from MongoDB and the spatial query. The deploy builds it on every run. `python startup_profile.py` prints how long each part of a start takes, and a running server reports its own startup phases at `/health` (`/api/health` on the live site).
 
 ## Tests
 
@@ -122,7 +123,7 @@ python .github/scripts/browser_check.py https://safe-stride-seven.vercel.app
 
 ## Hosting
 
-Everything runs on one free Vercel project with no payment method attached. The React app is served as static files, and the Flask backend runs as a Python function at `/api` (`api/index.py`), so the browser calls the same site and only the backend ever sees a secret. Every push to `main` runs `.github/workflows/deploy.yml`, which tests the backend and the frontend, downloads and packs the Oakland street graph (cached between runs), deploys with `vercel deploy --prod`, checks that the page loads, and asks the live backend for a walking route in downtown Oakland, then runs `.github/scripts/live_check.py` against every endpoint and walks through the site in a browser with `.github/scripts/browser_check.py`. The Live check workflow runs both every morning and from the Actions tab. Every request it sends is read only or must be refused, so it never writes to the database.
+Everything runs on one free Vercel project with no payment method attached. The React app is served as static files, and the Flask backend runs as a Python function at `/api` (`api/index.py`), so the browser calls the same site and only the backend ever sees a secret. Every push to `main` runs `.github/workflows/deploy.yml`, which tests the backend and the frontend, downloads and packs the Oakland street graph (cached between runs), matches the crimes to its streets, prints a cold start profile, deploys with `vercel deploy --prod`, checks that the page loads, and asks the live backend for a walking route in downtown Oakland, then runs `.github/scripts/live_check.py` against every endpoint and walks through the site in a browser with `.github/scripts/browser_check.py`. The Live check workflow runs both every morning and from the Actions tab. Every request it sends is read only or must be refused, so it never writes to the database.
 
 | Repository secret | Purpose |
 | --- | --- |

@@ -66,9 +66,9 @@ def test_profile_times_every_startup_phase_and_three_routes(tmp_path):
         "import numpy",
         "read packed street graph",
         "build router",
-        "parse crime records",
+        "match crimes to streets (deploy only)",
+        "read crime index",
         "score streets",
-        "count heatmap cells",
         "nearest nodes",
         "first day route",
         "second day route",
@@ -110,4 +110,4 @@ def test_main_prints_the_graph_size_and_the_cold_start_total(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert "Street graph has 9 nodes and 24 edges" in out
-    assert "cold start through first day route" in out
+    assert "cold start through the first day route, without the deploy only step" in out

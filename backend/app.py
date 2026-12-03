@@ -10,6 +10,7 @@ from geopy.geocoders import Nominatim
 
 from accounts import TokenSigner, create_accounts_blueprint
 from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
+from crime_index import load_index as load_crime_index
 from geocoding import EndpointError, resolve_endpoints
 from heatmap import crime_cells, heatmap_points
 from gemini_budget import GeminiBudget
@@ -44,19 +45,27 @@ app.config["MONGO_URI"] = get_mongo_uri()
 mongo = PyMongo(app)
 
 # Score every street from the crime dataset plus the reports people have
-# already sent, so reported incidents still count after a restart.
-with startup.phase("read crimes and reports from MongoDB"):
-    crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
+# already sent, so reported incidents still count after a restart. The deploy
+# matches the crime dataset to streets ahead of time (crime_index.py), so
+# only reports are read from MongoDB when that index is there.
+with startup.phase("read crime index"):
+    crime_index = load_crime_index(len(streets.edge_keys))
+crime_docs = []
+with startup.phase("read crimes and reports from MongoDB" if crime_index is None else "read reports from MongoDB"):
+    if crime_index is None:
+        crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
     report_docs = list(mongo.db.incident_reports.find({}, {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}))
 with startup.phase("score streets"):
     scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
+    if crime_index is not None:
+        scored += router.add_crime_index(crime_index)
 print(f"Scored {scored} street segments from crime data")
 
-# The heatmap counts the same crimes per grid cell once here, so each request
-# only has to read the newest reports.
+# The heatmap counts the same crimes per grid cell once, so each request only
+# has to read the newest reports.
 with startup.phase("count heatmap cells"):
-    heatmap_cells = crime_cells(crime_docs)
-del crime_docs, report_docs
+    heatmap_cells = crime_cells(crime_docs) if crime_index is None else crime_index.heatmap_cells
+del crime_docs, report_docs, crime_index
 print(f"Heatmap has {len(heatmap_cells)} crime cells")
 
 HEATMAP_REPORTS = 100

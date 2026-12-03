@@ -5,7 +5,7 @@
 The first route request after the Vercel function goes idle takes about
 eleven seconds, while a warm one takes two. This repeats the work app.py does
 when it starts (imports, reading the packed graph, building the router,
-scoring every crime and counting heatmap cells) and then asks for the same
+reading the crime index and scoring every street) and then asks for the same
 routes the live checks use, printing how long each phase took. Crimes come
 from crime_rate.csv, which holds the same rows as the Atlas collection, so
 the run needs no database. The deploy workflow runs it right after the graph
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import tempfile
 from pathlib import Path
 
 from timing import Timer
@@ -34,8 +35,8 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
         with timer.phase(f"import {module}"):
             importlib.import_module(module)
 
-    from heatmap import crime_cells
-    from routing import SafetyRouter, crimes_from_records
+    from crime_index import build_index, load_index, save_index
+    from routing import SafetyRouter
     from street_graph import load_street_graph
 
     if crime_docs is None:
@@ -47,12 +48,16 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
         streets, _ = load_street_graph(graph_file, build=_no_build, log=lambda _msg: None)
     with timer.phase("build router"):
         router = SafetyRouter.from_pack(streets)
-    with timer.phase("parse crime records"):
-        records = crimes_from_records(crime_docs, [])
+    # The deploy builds the crime index once, so this phase is not part of a
+    # cold start. Writing and reading it back times the file the server reads.
+    with timer.phase("match crimes to streets (deploy only)"):
+        index = build_index(streets, crime_docs)
+    with tempfile.TemporaryDirectory() as tmp:
+        save_index(index, Path(tmp) / "index.pkl.gz")
+        with timer.phase("read crime index"):
+            index = load_index(len(streets.edge_keys), Path(tmp) / "index.pkl.gz", log=lambda _msg: None)
     with timer.phase("score streets"):
-        router.add_records(*records)
-    with timer.phase("count heatmap cells"):
-        crime_cells(crime_docs)
+        router.add_crime_index(index)
 
     with timer.phase("nearest nodes"):
         orig = streets.nearest_node(ROUTE_START[1], ROUTE_START[0])
@@ -77,7 +82,9 @@ def main(argv=None):
     timer = profile(graph_file)
     nodes, edges = timer.graph_size
     print(f"Street graph has {nodes} nodes and {edges} edges")
-    print(timer.report(cold_until="first day route"))
+    print(timer.report())
+    cold = timer.total("first day route") - dict(timer.phases)["match crimes to streets (deploy only)"]
+    print(f"cold start through the first day route, without the deploy only step  {cold:.2f}s")
 
 
 if __name__ == "__main__":

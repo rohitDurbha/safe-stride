@@ -331,13 +331,27 @@ class SafetyRouter:
         """Add crimes (points already in METRIC_CRS) and refresh edge risk."""
         day_w, night_w = crime_weights(crime_types, times, self._now())
         point_idx, edge_idx, kernel = kernel_pairs(self.metric_geoms, points_metric)
+        return self.add_pairs(point_idx, edge_idx, kernel, day_w, night_w)
+
+    def add_crime_index(self, index):
+        """Add crimes already matched to streets at deploy time (crime_index.py)."""
+        from crime_index import crime_weights as index_weights
+
+        if index.edge_count != len(self.edge_keys):
+            raise ValueError("The crime index was built for another street graph")
+        day_w, night_w = index_weights(index, self._now())
+        return self.add_pairs(index.point_idx, index.edge_idx, index.kernel, day_w, night_w)
+
+    def add_pairs(self, point_idx, edge_idx, kernel, day_w, night_w):
+        """Add each crime's weight times its kernel onto its streets and refresh their risk."""
         np.add.at(self.raw_day, edge_idx, day_w[point_idx] * kernel)
         np.add.at(self.raw_night, edge_idx, night_w[point_idx] * kernel)
-        for i in np.unique(edge_idx):
+        touched = np.unique(edge_idx)
+        for i in touched:
             data = self.graph.edges[self.edge_keys[i]]
             data["hot_day"] = math.log1p(self.raw_day[i])
             data["hot_night"] = math.log1p(self.raw_night[i])
-        return len(np.unique(edge_idx))
+        return len(touched)
 
     @staticmethod
     def _cost_fn(safety_weight, night):

@@ -82,6 +82,12 @@ jobs:
         with:
           path: backend/cache/oakland_walk.pkl.gz
           key: ${{ steps.graph-cache.outputs.cache-primary-key }}
+      # Matches every crime in crime_rate.csv to its nearby streets once, so
+      # the function scores streets from this file on start instead of
+      # reading all crimes from Atlas and running the spatial query.
+      - name: Match crimes to streets
+        working-directory: backend
+        run: python crime_index.py
       # Prints how long each part of a cold start takes on the real graph, so
       # a slow first route on the live site can be traced to one phase.
       - name: Time a backend cold start
