@@ -11,6 +11,7 @@ The public repository still holds a Google API key in `backend/.env` and hardcod
 Take these before the next step of the numbered items, one per session.
 
 - [x] Show route and error toasts above the map. The Radix toast viewport (the app's only toaster since item 6) uses one `TOAST_Z` layer in `src/lib/layers.ts` that sits above every Leaflet pane and control, and a Vitest check (`npm test`) reads `leaflet.css` to keep it that way.
+- [x] Stop the Gemini budget tests from failing once their date has passed. They pinned the clock to December 2, 2026, the minute counters carry a TTL index, and mongomock expires TTL documents against the real clock, so from December 3 every counter vanished as soon as it was written and three tests failed. CI only passed because it last ran on December 2, so the next push would have failed. The unit tests and the end to end budget test now use December 2 of next year, which stays in the future and in Pacific standard time.
 
 ## Live link
 

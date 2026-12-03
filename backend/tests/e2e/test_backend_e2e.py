@@ -256,13 +256,16 @@ def test_the_gemini_budget_is_shared_through_the_real_database(db):
     from gemini_budget import GeminiBudget
 
     usage = db[f"api_usage_{uuid.uuid4().hex[:8]}"]
-    now = datetime(2026, 12, 2, 18, 30, tzinfo=timezone.utc)
+    # A date in the future, so MongoDB's TTL monitor never removes a minute
+    # counter while the test is still counting it.
+    year = datetime.now(timezone.utc).year + 1
+    now = datetime(year, 12, 2, 18, 30, tzinfo=timezone.utc)
     first = GeminiBudget(usage, daily_requests=3, minute_requests=2, daily_tokens=5_000, now=lambda: now)
     second = GeminiBudget(usage, daily_requests=3, minute_requests=2, daily_tokens=5_000, now=lambda: now)
     try:
         assert first.reserve() and second.reserve()
         assert not first.reserve()  # the minute is full for both
-        assert usage.find_one({"_id": "gemini:day:2026-12-02"})["requests"] == 2
+        assert usage.find_one({"_id": f"gemini:day:{year}-12-02"})["requests"] == 2
 
         later = now + timedelta(minutes=1)
         first.now = second.now = lambda: later
