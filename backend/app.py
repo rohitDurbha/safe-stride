@@ -4,29 +4,41 @@ import time
 _BOOT_STARTED = time.perf_counter()
 
 from flask import Flask, request, jsonify
-from flask_cors import CORS
 from flask_pymongo import PyMongo
-from geopy.geocoders import Nominatim
 
-from accounts import TokenSigner, create_accounts_blueprint
 from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
-from crime_index import load_index as load_crime_index
-from geocoding import EndpointError, resolve_endpoints
-from heatmap import crime_cells, heatmap_points
-from gemini_budget import GeminiBudget
-from mailer import send_email
-from report_classifier import classify_incident
-from reports import create_reports_blueprint
-from routing import SafetyRouter, crimes_from_records, is_night, local_now
-from street_graph import load_street_graph
-from timing import Timer
+from prefetch import Prefetch
+
+# Stop right away when a required setting is missing, before anything slow.
+check_required_settings()
+
+app = Flask(__name__)
+app.config["MONGO_URI"] = get_mongo_uri()
+mongo = PyMongo(app)
+
+# The first query waits for a fresh TLS connection to Atlas, so start reading
+# the saved reports now and let that wait overlap the imports and the street
+# graph below. The connection it opens is reused by later requests.
+REPORT_FIELDS = {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}
+reports_read = Prefetch(lambda: list(mongo.db.incident_reports.find({}, REPORT_FIELDS)), name="read-reports")
+
+from flask_cors import CORS  # noqa: E402
+from geopy.geocoders import Nominatim  # noqa: E402
+
+from accounts import TokenSigner, create_accounts_blueprint  # noqa: E402
+from crime_index import load_index as load_crime_index  # noqa: E402
+from geocoding import EndpointError, resolve_endpoints  # noqa: E402
+from heatmap import crime_cells, heatmap_points  # noqa: E402
+from gemini_budget import GeminiBudget  # noqa: E402
+from mailer import send_email  # noqa: E402
+from report_classifier import classify_incident  # noqa: E402
+from reports import create_reports_blueprint  # noqa: E402
+from routing import SafetyRouter, crimes_from_records, is_night, local_now  # noqa: E402
+from street_graph import load_street_graph  # noqa: E402
+from timing import Timer  # noqa: E402
 
 startup = Timer()
 startup.add("import modules", time.perf_counter() - _BOOT_STARTED)
-
-# Stop right away when a required setting is missing, before the slow
-# street graph load below.
-check_required_settings()
 
 # === Street graph and safety scores ===
 # Read the walking graph from the file baked into the image (or built on the
@@ -36,12 +48,7 @@ with startup.phase("read packed street graph"):
 with startup.phase("build router"):
     router = SafetyRouter.from_pack(streets)
 
-# === Flask Setup ===
-app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": get_cors_origins()}}, supports_credentials=True)
-
-app.config["MONGO_URI"] = get_mongo_uri()
-mongo = PyMongo(app)
 
 # Score every street from the crime dataset plus the reports people have
 # already sent, so reported incidents still count after a restart. The deploy
@@ -50,10 +57,12 @@ mongo = PyMongo(app)
 with startup.phase("read crime index"):
     crime_index = load_crime_index(streets.edge_count)
 crime_docs = []
-with startup.phase("read crimes and reports from MongoDB" if crime_index is None else "read reports from MongoDB"):
-    if crime_index is None:
+if crime_index is None:
+    with startup.phase("read crimes from MongoDB"):
         crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
-    report_docs = list(mongo.db.incident_reports.find({}, {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}))
+# Only the part of the report read that the work above did not cover.
+with startup.phase("wait for reports from MongoDB"):
+    report_docs = reports_read.result(timeout=60)
 with startup.phase("score streets"):
     scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
     if crime_index is not None:
@@ -64,7 +73,7 @@ print(f"Scored {scored} street segments from crime data")
 # has to read the newest reports.
 with startup.phase("count heatmap cells"):
     heatmap_cells = crime_cells(crime_docs) if crime_index is None else crime_index.heatmap_cells
-del crime_docs, report_docs, crime_index
+del crime_docs, report_docs, crime_index, reports_read
 print(f"Heatmap has {len(heatmap_cells)} crime cells")
 
 HEATMAP_REPORTS = 100
