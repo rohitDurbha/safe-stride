@@ -28,6 +28,10 @@ reads as "how far out of the way to walk to avoid one unit of danger".
 At night, streets OpenStreetMap tags as unlit cost extra, and untagged
 streets cost a little extra.
 
+Routes are found with Dijkstra's algorithm over plain lists built from the
+packed street arrays, so the server needs neither networkx nor a graph
+object, and scoring streets is a few vector operations.
+
 Finally, the route is never allowed to wander more than ``max_detour``
 times the length of the plain shortest path. If the safest route is longer
 than that, the safety weight is halved until the route fits, so people get
@@ -35,13 +39,12 @@ the safest route that is still a reasonable walk.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import math
+import heapq
+from itertools import count
 from zoneinfo import ZoneInfo
 
-import networkx as nx
 import numpy as np
 import shapely
-from shapely.geometry import LineString
 
 METRIC_CRS = "EPSG:32610"  # UTM zone 10N, metres, covers the Bay Area
 LOCAL_TZ = ZoneInfo("America/Los_Angeles")
@@ -144,18 +147,19 @@ def crime_weights(crime_types, times, now):
     return np.asarray(day, dtype=float), np.asarray(night, dtype=float)
 
 
-def kernel_pairs(edge_geoms, points):
+def kernel_pairs(edge_geoms, points, tree=None):
     """Find every (point, edge) pair within range and its kernel value.
 
     Uses one spatial index query, so it costs about the same for ten crimes
-    or ten thousand instead of scanning the edge table per crime.
+    or ten thousand instead of scanning the edge table per crime. Pass a
+    ``shapely.STRtree`` of ``edge_geoms`` as ``tree`` to reuse one.
     """
     edge_geoms = np.asarray(edge_geoms, dtype=object)
     points = np.asarray(points, dtype=object)
     if len(edge_geoms) == 0 or len(points) == 0:
         empty = np.array([], dtype=int)
         return empty, empty, np.array([], dtype=float)
-    tree = shapely.STRtree(edge_geoms)
+    tree = tree if tree is not None else shapely.STRtree(edge_geoms)
     point_idx, edge_idx = tree.query(points, predicate="dwithin", distance=KERNEL_RADIUS_M)
     distance = shapely.distance(points[point_idx], edge_geoms[edge_idx])
     kernel = np.exp(-0.5 * (distance / KERNEL_SIGMA_M) ** 2)
@@ -293,32 +297,55 @@ class RouteResult:
         }
 
 
-class SafetyRouter:
-    """Holds the street graph with per-edge risk attributes and finds routes.
+class NoRoute(Exception):
+    """The two nodes are not connected by any walkable street."""
 
-    ``graph`` is an osmnx MultiDiGraph in WGS84 (node x is lon, y is lat) and
-    ``edge_geoms`` holds each edge's geometry in METRIC_CRS, keyed by
-    (u, v, key). Edge attributes written here: hot_day, hot_night, dark.
+
+class SafetyRouter:
+    """Holds per-street risk for a street_graph.StreetPack and finds routes.
+
+    Scores live in arrays indexed like the pack's edges: ``hot_day`` and
+    ``hot_night`` are log1p of each street's crime exposure. Routes take and
+    return OSM node ids.
     """
 
-    def __init__(self, graph, edge_keys, metric_geoms, now=None):
-        self.graph = graph
-        self.edge_keys = list(edge_keys)
-        self.metric_geoms = np.asarray(metric_geoms, dtype=object)
-        self.raw_day = np.zeros(len(self.edge_keys))
-        self.raw_night = np.zeros(len(self.edge_keys))
+    def __init__(self, pack, now=None):
+        self.pack = pack
         self.now = now
-        for (u, v, k) in self.edge_keys:
-            data = graph.edges[u, v, k]
-            data["dark"] = darkness(data.get("lit"))
-            data["hot_day"] = 0.0
-            data["hot_night"] = 0.0
-            data.setdefault("length", 0.0)
+        n_edges = pack.edge_count
+        self.length = np.asarray(pack.length, dtype=float)
+        self.dark = np.asarray(pack.dark, dtype=float)
+        self.raw_day = np.zeros(n_edges)
+        self.raw_night = np.zeros(n_edges)
+        self.hot_day = np.zeros(n_edges)
+        self.hot_night = np.zeros(n_edges)
+        self._tree = None
+
+        # Outgoing edges of every node as Python lists, which Dijkstra walks
+        # much faster than numpy arrays.
+        order = np.argsort(pack.edge_u, kind="stable")
+        bounds = np.searchsorted(pack.edge_u[order], np.arange(pack.node_count + 1)).tolist()
+        order = order.tolist()
+        self._out = [order[bounds[i]:bounds[i + 1]] for i in range(pack.node_count)]
+        self._head = pack.edge_v.tolist()
 
     @classmethod
     def from_pack(cls, pack, now=None):
         """Build a router from a street_graph.StreetPack."""
-        return cls(pack.graph, pack.edge_keys, pack.metric_geoms, now=now)
+        return cls(pack, now=now)
+
+    @property
+    def edge_keys(self):
+        return self.pack.edge_keys
+
+    @property
+    def metric_geoms(self):
+        return self.pack.metric_geoms
+
+    def hot(self, key, night=False):
+        """Risk of the edge with this (u, v, key), mostly for tests."""
+        i = self.edge_keys.index(tuple(key))
+        return float((self.hot_night if night else self.hot_day)[i])
 
     def _now(self):
         return self.now or local_now()
@@ -329,15 +356,20 @@ class SafetyRouter:
 
     def add_crimes(self, points_metric, crime_types, times):
         """Add crimes (points already in METRIC_CRS) and refresh edge risk."""
+        if len(points_metric) == 0:
+            return 0
         day_w, night_w = crime_weights(crime_types, times, self._now())
-        point_idx, edge_idx, kernel = kernel_pairs(self.metric_geoms, points_metric)
+        if self._tree is None:
+            # Built once and kept, so each new report only costs a query.
+            self._tree = shapely.STRtree(self.metric_geoms)
+        point_idx, edge_idx, kernel = kernel_pairs(self.metric_geoms, points_metric, tree=self._tree)
         return self.add_pairs(point_idx, edge_idx, kernel, day_w, night_w)
 
     def add_crime_index(self, index):
         """Add crimes already matched to streets at deploy time (crime_index.py)."""
         from crime_index import crime_weights as index_weights
 
-        if index.edge_count != len(self.edge_keys):
+        if index.edge_count != self.pack.edge_count:
             raise ValueError("The crime index was built for another street graph")
         day_w, night_w = index_weights(index, self._now())
         return self.add_pairs(index.point_idx, index.edge_idx, index.kernel, day_w, night_w)
@@ -347,60 +379,70 @@ class SafetyRouter:
         np.add.at(self.raw_day, edge_idx, day_w[point_idx] * kernel)
         np.add.at(self.raw_night, edge_idx, night_w[point_idx] * kernel)
         touched = np.unique(edge_idx)
-        for i in touched:
-            data = self.graph.edges[self.edge_keys[i]]
-            data["hot_day"] = math.log1p(self.raw_day[i])
-            data["hot_night"] = math.log1p(self.raw_night[i])
+        self.hot_day[touched] = np.log1p(self.raw_day[touched])
+        self.hot_night[touched] = np.log1p(self.raw_night[touched])
         return len(touched)
 
-    @staticmethod
-    def _cost_fn(safety_weight, night):
-        hot_attr = "hot_night" if night else "hot_day"
+    def _costs(self, safety_weight, night):
+        """Cost of walking every edge, as a list indexed by edge."""
+        if night:
+            cost = self.length * (1 + self.dark) + safety_weight * self.hot_night
+        else:
+            cost = self.length + safety_weight * self.hot_day
+        return cost.tolist()
 
-        def edge_cost(data):
-            dark = data.get("dark", 0.0) if night else 0.0
-            return data.get("length", 0.0) * (1 + dark) + safety_weight * data.get(hot_attr, 0.0)
+    def _path(self, orig, dest, cost):
+        """Node indices of the cheapest path from orig to dest (Dijkstra)."""
+        out, head = self._out, self._head
+        dist = {orig: 0.0}
+        prev = {}
+        done = set()
+        tie = count()  # equal costs pop in the order they were pushed
+        heap = [(0.0, next(tie), orig)]
+        while heap:
+            d, _, u = heapq.heappop(heap)
+            if u in done:
+                continue
+            if u == dest:
+                break
+            done.add(u)
+            for e in out[u]:
+                v = head[e]
+                nd = d + cost[e]
+                if v not in done and nd < dist.get(v, float("inf")):
+                    dist[v] = nd
+                    prev[v] = u
+                    heapq.heappush(heap, (nd, next(tie), v))
+        else:
+            raise NoRoute(f"No walkable path between nodes {orig} and {dest}")
+        path = [dest]
+        while path[-1] != orig:
+            path.append(prev[path[-1]])
+        return path[::-1]
 
-        def cost(u, v, parallel):
-            return min(edge_cost(d) for d in parallel.values())
-
-        return cost, edge_cost
-
-    def _path(self, orig, dest, safety_weight, night):
-        cost, _ = self._cost_fn(safety_weight, night)
-        return nx.shortest_path(self.graph, orig, dest, weight=cost)
-
-    def _walk(self, path, safety_weight, night):
-        """Pick the edge used between each node pair and total it up."""
-        _, edge_cost = self._cost_fn(safety_weight, night)
-        hot_attr = "hot_night" if night else "hot_day"
+    def _walk(self, path, cost, night):
+        """Pick the cheapest edge between each node pair and total it up."""
+        hot = self.hot_night if night else self.hot_day
         coords, distance, risk = [], 0.0, 0.0
         for u, v in zip(path[:-1], path[1:]):
-            data = min(self.graph.get_edge_data(u, v).values(), key=edge_cost)
-            distance += data.get("length", 0.0)
-            risk += data.get(hot_attr, 0.0)
-            coords.extend(self._edge_coords(u, v, data))
+            e = min((e for e in self._out[u] if self._head[e] == v), key=cost.__getitem__)
+            distance += float(self.length[e])
+            risk += float(hot[e])
+            coords.extend(self.pack.edge_line(e))
         return coords, distance, risk
 
-    def _edge_coords(self, u, v, data):
-        nu, nv = self.graph.nodes[u], self.graph.nodes[v]
-        geom = data.get("geometry")
-        pts = list(geom.coords) if isinstance(geom, LineString) else [(nu["x"], nu["y"]), (nv["x"], nv["y"])]
-        # Make sure the line runs from u to v so the polyline has no jumps.
-        start, end = pts[0], pts[-1]
-        if (start[0] - nu["x"]) ** 2 + (start[1] - nu["y"]) ** 2 > (end[0] - nu["x"]) ** 2 + (end[1] - nu["y"]) ** 2:
-            pts.reverse()
-        return [[lat, lon] for lon, lat in pts]
-
     def route(self, orig, dest, night=False, safety_weight=DEFAULT_SAFETY_WEIGHT_M, max_detour=DEFAULT_MAX_DETOUR):
-        shortest = self._path(orig, dest, 0.0, night=False)
-        _, shortest_len, _ = self._walk(shortest, 0.0, False)
-        _, _, shortest_risk = self._walk(shortest, safety_weight, night)
+        orig_i, dest_i = self.pack.node_index(orig), self.pack.node_index(dest)
+        plain = self._costs(0.0, False)
+        shortest = self._path(orig_i, dest_i, plain)
+        _, shortest_len, _ = self._walk(shortest, plain, False)
+        _, _, shortest_risk = self._walk(shortest, self._costs(safety_weight, night), night)
 
         weight = safety_weight
         while True:
-            path = self._path(orig, dest, weight, night)
-            coords, distance, risk = self._walk(path, weight, night)
+            cost = self._costs(weight, night)
+            path = self._path(orig_i, dest_i, cost)
+            coords, distance, risk = self._walk(path, cost, night)
             if distance <= max_detour * shortest_len or weight <= MIN_SAFETY_WEIGHT_M:
                 break
             weight /= 2
@@ -408,6 +450,8 @@ class SafetyRouter:
         if distance > max_detour * shortest_len:
             # Even a small safety weight wanders too far, so take the shortest path.
             path, weight = shortest, 0.0
-            coords, distance, risk = self._walk(path, 0.0, night)
+            coords, distance, risk = self._walk(path, self._costs(0.0, night), night)
 
-        return RouteResult(path, coords, distance, shortest_len, risk, shortest_risk, night, weight)
+        ids = self.pack.node_ids
+        nodes = [ids[i].item() for i in path]
+        return RouteResult(nodes, coords, distance, shortest_len, risk, shortest_risk, night, weight)

@@ -6,40 +6,101 @@ graph once with
 
     python street_graph.py
 
-and saves a gzipped pickle that holds only what routing needs: the street
-graph with lengths, lighting and shapes, each street's shape in metres, and
-the node positions in metres for nearest-node lookups. Reading that file
-needs only networkx, numpy, shapely and pyproj, which keeps the hosted
-function small. A local checkout builds the file the first time the server
-starts.
+and saves it as plain numpy arrays in an uncompressed ``.npz`` file: the
+nodes with their positions, each street's two ends, length and night
+darkness, its shape in metres for matching crimes, and the line drawn on the
+map, already pointing from its start to its end. Reading that file needs only
+numpy. There is no pickle, no networkx graph and no shapely object to
+rebuild, which used to take 1.7 seconds of every cold start on Vercel. The
+shapes in metres become shapely lines only when crimes have to be matched to
+streets, in one vectorized call. A local checkout builds the file the first
+time the server starts.
 """
-import gzip
 import os
-import pickle
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
 GRAPH_PLACE = "Oakland, California, USA"
 NETWORK_TYPE = "walk"
-DEFAULT_GRAPH_PATH = Path(__file__).resolve().parent / "cache" / "oakland_walk.pkl.gz"
-PACK_VERSION = 1
+DEFAULT_GRAPH_PATH = Path(__file__).resolve().parent / "cache" / "oakland_walk.npz"
+PACK_VERSION = 2
 
-# Edge attributes routing reads. Everything else osmnx attaches is dropped.
-EDGE_ATTRS = ("length", "lit", "geometry")
+# The arrays a pack file holds, in the order StreetPack takes them.
+PACK_ARRAYS = (
+    "node_ids", "node_lonlat", "node_xy",
+    "edge_u", "edge_v", "edge_key", "length", "dark",
+    "metric_coords", "metric_offsets", "line_coords", "line_offsets",
+)
 
 
 @dataclass
 class StreetPack:
-    """Everything the router needs, without osmnx or geopandas."""
+    """Everything the router needs, as numpy arrays.
 
-    graph: object  # networkx MultiDiGraph, node x is lon and y is lat
-    edge_keys: list  # (u, v, key) for each edge, in the order of metric_geoms
-    metric_geoms: np.ndarray  # shapely geometries in routing.METRIC_CRS
-    node_ids: np.ndarray
-    node_xy: np.ndarray  # node positions in metres, shape (n, 2)
+    Edges are numbered 0 to edge_count - 1. ``edge_u`` and ``edge_v`` hold
+    the index of each edge's start and end node in ``node_ids``. Edge ``i``
+    has its shape in metres at ``metric_coords[metric_offsets[i]:metric_offsets[i + 1]]``
+    and its map line, as lon and lat from start to end, at the same slice of
+    ``line_coords`` and ``line_offsets``.
+    """
+
+    node_ids: np.ndarray  # OSM node ids
+    node_lonlat: np.ndarray  # (n, 2) WGS84 lon and lat
+    node_xy: np.ndarray  # (n, 2) positions in metres, for nearest-node lookups
+    edge_u: np.ndarray
+    edge_v: np.ndarray
+    edge_key: np.ndarray  # osmnx key that tells parallel edges apart
+    length: np.ndarray  # metres
+    dark: np.ndarray  # routing.darkness of the OSM lit tag
+    metric_coords: np.ndarray
+    metric_offsets: np.ndarray
+    line_coords: np.ndarray
+    line_offsets: np.ndarray
+    _cache: dict = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def node_count(self):
+        return len(self.node_ids)
+
+    @property
+    def edge_count(self):
+        return len(self.edge_u)
+
+    @property
+    def edge_keys(self):
+        """(u, v, key) with OSM node ids for every edge, in edge order."""
+        if "edge_keys" not in self._cache:
+            ids = self.node_ids.tolist()
+            self._cache["edge_keys"] = [
+                (ids[u], ids[v], k)
+                for u, v, k in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_key.tolist())
+            ]
+        return self._cache["edge_keys"]
+
+    @property
+    def metric_geoms(self):
+        """Each edge as a shapely LineString in metres, built in one call."""
+        if "metric_geoms" not in self._cache:
+            import shapely
+
+            self._cache["metric_geoms"] = shapely.from_ragged_array(
+                shapely.GeometryType.LINESTRING, self.metric_coords, (self.metric_offsets,)
+            )
+        return self._cache["metric_geoms"]
+
+    def node_index(self, node_id):
+        """Position of an OSM node id in node_ids."""
+        if "node_index" not in self._cache:
+            self._cache["node_index"] = {n: i for i, n in enumerate(self.node_ids.tolist())}
+        return self._cache["node_index"][node_id]
+
+    def edge_line(self, i):
+        """Map line of edge i as [[lat, lon], ...] from its start to its end."""
+        pts = self.line_coords[self.line_offsets[i]:self.line_offsets[i + 1]]
+        return pts[:, ::-1].tolist()
 
     def nearest_node(self, lon, lat):
         """Return the graph node closest to a WGS84 point."""
@@ -48,6 +109,59 @@ class StreetPack:
         x, y = to_metric_xy([lon], [lat])
         d2 = (self.node_xy[:, 0] - x[0]) ** 2 + (self.node_xy[:, 1] - y[0]) ** 2
         return self.node_ids[int(np.argmin(d2))].item()
+
+    @classmethod
+    def from_graph(cls, graph, edge_keys, metric_geoms):
+        """Pack a networkx MultiDiGraph whose node x and y are lon and lat.
+
+        ``edge_keys`` lists the (u, v, key) of each edge and ``metric_geoms``
+        its shape in metres, in the same order. Edges read ``length``, ``lit``
+        and an optional WGS84 ``geometry``. Without one, the map line is
+        straight between the two nodes.
+        """
+        import shapely
+        from shapely.geometry import LineString
+
+        from routing import darkness, to_metric_xy
+
+        ids = list(graph.nodes)
+        index = {n: i for i, n in enumerate(ids)}
+        lonlat = np.array([[graph.nodes[n]["x"], graph.nodes[n]["y"]] for n in ids], dtype=float).reshape(-1, 2)
+        xs, ys = to_metric_xy(lonlat[:, 0], lonlat[:, 1]) if len(ids) else (np.array([]), np.array([]))
+
+        lines, lengths, darks = [], [], []
+        for u, v, k in edge_keys:
+            data = graph.edges[u, v, k]
+            lengths.append(float(data.get("length", 0.0)))
+            darks.append(darkness(data.get("lit")))
+            lines.append(_line_from_u_to_v(data.get("geometry"), lonlat[index[u]], lonlat[index[v]], LineString))
+
+        metric_type, metric_coords, (metric_offsets,) = shapely.to_ragged_array(
+            np.asarray(metric_geoms, dtype=object)
+        ) if len(edge_keys) else (None, np.zeros((0, 2)), (np.zeros(1, dtype=np.int64),))
+        line_offsets = np.concatenate([[0], np.cumsum([len(p) for p in lines])]).astype(np.int64)
+        return cls(
+            node_ids=np.array(ids),
+            node_lonlat=lonlat,
+            node_xy=np.column_stack([xs, ys]),
+            edge_u=np.array([index[u] for u, _, _ in edge_keys], dtype=np.int32),
+            edge_v=np.array([index[v] for _, v, _ in edge_keys], dtype=np.int32),
+            edge_key=np.array([k for _, _, k in edge_keys], dtype=np.int64),
+            length=np.array(lengths, dtype=float),
+            dark=np.array(darks, dtype=float),
+            metric_coords=np.asarray(metric_coords, dtype=float)[:, :2],
+            metric_offsets=np.asarray(metric_offsets, dtype=np.int64),
+            line_coords=np.concatenate(lines).astype(float) if lines else np.zeros((0, 2)),
+            line_offsets=line_offsets,
+        )
+
+
+def _line_from_u_to_v(geom, start, end, line_type):
+    """The edge's lon and lat points, flipped when OSM stored them backwards."""
+    pts = np.asarray(geom.coords, dtype=float)[:, :2] if isinstance(geom, line_type) else np.array([start, end], dtype=float)
+    if ((pts[0] - start) ** 2).sum() > ((pts[-1] - start) ** 2).sum():
+        pts = pts[::-1]
+    return pts
 
 
 def graph_path(environ=None):
@@ -93,29 +207,14 @@ def download_graph(place=GRAPH_PLACE, urls=OVERPASS_URLS, ox=None, log=print):
 
 def pack_graph(graph):
     """Turn an osmnx graph into a StreetPack. Needs osmnx and geopandas."""
-    import networkx as nx
-
-    from routing import METRIC_CRS, to_metric_xy
+    from routing import METRIC_CRS
 
     ox = _osmnx()
     edges = ox.graph_to_gdfs(graph, nodes=False).to_crs(METRIC_CRS)
-
-    slim = nx.MultiDiGraph(crs="epsg:4326")
-    for node, data in graph.nodes(data=True):
-        slim.add_node(node, x=float(data["x"]), y=float(data["y"]))
-    for u, v, k, data in graph.edges(keys=True, data=True):
-        slim.add_edge(u, v, k, **{a: data[a] for a in EDGE_ATTRS if a in data})
-
-    node_ids = np.array(list(slim.nodes))
-    xs, ys = to_metric_xy(
-        [slim.nodes[n]["x"] for n in node_ids], [slim.nodes[n]["y"] for n in node_ids]
-    )
-    return StreetPack(
-        graph=slim,
-        edge_keys=[tuple(key) for key in edges.index.tolist()],
-        metric_geoms=np.asarray(edges.geometry.values, dtype=object),
-        node_ids=node_ids,
-        node_xy=np.column_stack([xs, ys]),
+    return StreetPack.from_graph(
+        graph,
+        [tuple(key) for key in edges.index.tolist()],
+        np.asarray(edges.geometry.values, dtype=object),
     )
 
 
@@ -123,20 +222,22 @@ def save_pack(pack, path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Write to a temporary name first so an interrupted build never leaves a
-    # half written file that the next start would try to read.
+    # half written file that the next start would try to read. Passing an
+    # open file keeps numpy from adding its own .npz suffix. The file is left
+    # uncompressed because reading it is the part a cold start waits for.
     tmp = path.with_name(path.name + ".tmp")
-    with gzip.open(tmp, "wb", compresslevel=6) as fh:
-        pickle.dump({"version": PACK_VERSION, "pack": pack}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    with open(tmp, "wb") as fh:
+        np.savez(fh, version=np.array(PACK_VERSION), **{name: getattr(pack, name) for name in PACK_ARRAYS})
     os.replace(tmp, path)
 
 
 def read_pack(path):
-    # The file is built by our own deploy workflow, never uploaded by users.
-    with gzip.open(path, "rb") as fh:
-        payload = pickle.load(fh)
-    if payload.get("version") != PACK_VERSION:
-        raise ValueError(f"{path} was built by an older version, rebuild it with python street_graph.py")
-    return payload["pack"]
+    # allow_pickle stays off, so the file can only ever hold plain arrays.
+    with np.load(path, allow_pickle=False) as data:
+        version = int(data["version"]) if "version" in data.files else None
+        if version != PACK_VERSION:
+            raise ValueError(f"{path} was built by an older version, rebuild it with python street_graph.py")
+        return StreetPack(**{name: data[name] for name in PACK_ARRAYS})
 
 
 def build_pack():
@@ -171,15 +272,13 @@ def main(argv=None):
     save_pack(pack, path)
     size_mb = path.stat().st_size / 1e6
     print(
-        f"Saved {pack.graph.number_of_nodes()} nodes and {pack.graph.number_of_edges()} edges "
+        f"Saved {pack.node_count} nodes and {pack.edge_count} edges "
         f"to {path} ({size_mb:.1f} MB)"
     )
 
 
 if __name__ == "__main__":
-    # Run through the importable module, so the pickle refers to
-    # street_graph.StreetPack and not __main__.StreetPack, which the server
-    # could not find when it loads the file.
+    # Run through the importable module, so there is only one StreetPack class.
     import street_graph
 
     street_graph.main()

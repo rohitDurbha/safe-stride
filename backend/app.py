@@ -33,7 +33,6 @@ check_required_settings()
 # first local start) instead of downloading it from OpenStreetMap every time.
 with startup.phase("read packed street graph"):
     streets, _graph_source = load_street_graph()
-G = streets.graph
 with startup.phase("build router"):
     router = SafetyRouter.from_pack(streets)
 
@@ -49,7 +48,7 @@ mongo = PyMongo(app)
 # matches the crime dataset to streets ahead of time (crime_index.py), so
 # only reports are read from MongoDB when that index is there.
 with startup.phase("read crime index"):
-    crime_index = load_crime_index(len(streets.edge_keys))
+    crime_index = load_crime_index(streets.edge_count)
 crime_docs = []
 with startup.phase("read crimes and reports from MongoDB" if crime_index is None else "read reports from MongoDB"):
     if crime_index is None:

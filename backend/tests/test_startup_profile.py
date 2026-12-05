@@ -36,7 +36,7 @@ def grid_pack():
                     geoms.append(line)
     ids = np.array(list(nodes))
     xs, ys = to_metric_xy([nodes[n][0] for n in ids], [nodes[n][1] for n in ids])
-    return StreetPack(g, keys, np.asarray(geoms, dtype=object), ids, np.column_stack([xs, ys]))
+    return StreetPack.from_graph(g, keys, geoms)
 
 
 CRIMES = [
@@ -56,7 +56,7 @@ class FakeClock:
 
 
 def test_profile_times_every_startup_phase_and_three_routes(tmp_path):
-    path = tmp_path / "grid.pkl.gz"
+    path = tmp_path / "grid.npz"
     save_pack(grid_pack(), path)
 
     timer = profile(path, crime_docs=CRIMES, imports=("numpy",))
@@ -66,6 +66,7 @@ def test_profile_times_every_startup_phase_and_three_routes(tmp_path):
         "import numpy",
         "read packed street graph",
         "build router",
+        "match reports to streets",
         "match crimes to streets (deploy only)",
         "read crime index",
         "score streets",
@@ -98,7 +99,7 @@ def test_a_missing_graph_stops_with_a_hint_instead_of_downloading(tmp_path):
 
 
 def test_main_prints_the_graph_size_and_the_cold_start_total(tmp_path, capsys):
-    path = tmp_path / "grid.pkl.gz"
+    path = tmp_path / "grid.npz"
     save_pack(grid_pack(), path)
     real_profile = startup_profile.profile
 

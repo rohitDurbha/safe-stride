@@ -1,6 +1,6 @@
 """Match every crime to the streets near it once, at deploy time.
 
-    python crime_index.py [path/to/oakland_walk.pkl.gz]
+    python crime_index.py [path/to/oakland_walk.npz]
 
 On a cold start the backend used to read all 10,685 crimes from MongoDB Atlas
 and run the spatial query that spreads each one over nearby streets. On the
@@ -49,7 +49,7 @@ class CrimeIndex:
     seconds: np.ndarray  # per crime, naive local time in seconds since 1970, NaN when unknown
     period: np.ndarray  # per crime, DAY, NIGHT or UNKNOWN_PERIOD
     point_idx: np.ndarray  # crime of each crime and street pair
-    edge_idx: np.ndarray  # street of each pair, in the order of the pack's edge_keys
+    edge_idx: np.ndarray  # street of each pair, numbered like the pack's edges
     kernel: np.ndarray  # how strongly the crime counts on that street
     heatmap_cells: list = field(default_factory=list)
 
@@ -69,7 +69,7 @@ def build_index(pack, crime_docs):
     lons, lats, types, times = routing.crimes_from_records(crime_docs, [])
     point_idx, edge_idx, kernel = routing.kernel_pairs(pack.metric_geoms, routing.to_metric_points(lons, lats))
     return CrimeIndex(
-        edge_count=len(pack.edge_keys),
+        edge_count=pack.edge_count,
         severity=np.array([routing.severity(t) for t in types], dtype=float),
         seconds=np.array([np.nan if t is None else (t - EPOCH).total_seconds() for t in times], dtype=float),
         period=np.array(

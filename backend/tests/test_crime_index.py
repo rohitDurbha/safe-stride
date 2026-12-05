@@ -49,10 +49,8 @@ def test_the_index_scores_every_street_exactly_like_reading_the_crimes():
     new_scored = new.add_crime_index(build_index(grid_pack(), CRIMES))
 
     assert new_scored == old_scored > 0
-    for key in old.edge_keys:
-        a, b = old.graph.edges[key], new.graph.edges[key]
-        assert b["hot_day"] == pytest.approx(a["hot_day"])
-        assert b["hot_night"] == pytest.approx(a["hot_night"])
+    np.testing.assert_allclose(new.hot_day, old.hot_day)
+    np.testing.assert_allclose(new.hot_night, old.hot_night)
 
     start, end = grid_pack().nearest_node(ROUTE_START[1], ROUTE_START[0]), grid_pack().nearest_node(ROUTE_END[1], ROUTE_END[0])
     assert new.route(start, end, night=True).summary() == old.route(start, end, night=True).summary()

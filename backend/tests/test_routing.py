@@ -5,18 +5,20 @@ import pytest
 from shapely.geometry import LineString, Point
 
 import routing as R
+from street_graph import StreetPack
 
 NOW = datetime(2026, 11, 8, 12, 0)
 NIGHT_TIME = datetime(2026, 11, 1, 23, 0)
 DAY_TIME = datetime(2026, 11, 1, 13, 0)
 
 
-def build_router(lit=None):
+def build_router(lit=None, geometry=None):
     """Two ways from A to B in a local metric grid.
 
     Direct: A (0,0) -> M (500,0) -> B (1000,0), 1000 m.
     Around: A -> P (0,200) -> Q (1000,200) -> B, 1400 m.
     Node x/y are used as lon/lat, which is fine for these tests.
+    ``geometry`` replaces the stored map line of some edges.
     """
     coords = {"A": (0, 0), "M": (500, 0), "B": (1000, 0), "P": (0, 200), "Q": (1000, 200)}
     G = nx.MultiDiGraph()
@@ -26,13 +28,13 @@ def build_router(lit=None):
     for a, b in [("A", "M"), ("M", "B"), ("A", "P"), ("P", "Q"), ("Q", "B")]:
         for u, v in [(a, b), (b, a)]:
             line = LineString([coords[u], coords[v]])
-            data = {"length": line.length, "geometry": line}
+            data = {"length": line.length, "geometry": (geometry or {}).get((u, v), line)}
             if lit and (a, b) in lit:
                 data["lit"] = lit[(a, b)]
             G.add_edge(u, v, 0, **data)
             keys.append((u, v, 0))
             geoms.append(line)
-    return R.SafetyRouter(G, keys, geoms, now=NOW)
+    return R.SafetyRouter.from_pack(StreetPack.from_graph(G, keys, geoms), now=NOW)
 
 
 def add_hotspot(router, x, y, crime="ROBBERY", count=5, when=NIGHT_TIME):
@@ -76,19 +78,17 @@ def test_minor_crimes_do_not_cause_long_detours():
 def test_crime_spreads_to_nearby_streets_but_not_far_ones():
     router = build_router()
     add_hotspot(router, 500, 100)  # 100 m from both east-west streets
-    g = router.graph
-    assert g.edges["A", "M", 0]["hot_night"] > 0
-    assert g.edges["P", "Q", 0]["hot_night"] > 0
-    assert g.edges["M", "A", 0]["hot_night"] > 0  # both directions of a street
-    assert g.edges["Q", "B", 0]["hot_night"] == 0  # 500 m away
+    assert router.hot(("A", "M", 0), night=True) > 0
+    assert router.hot(("P", "Q", 0), night=True) > 0
+    assert router.hot(("M", "A", 0), night=True) > 0  # both directions of a street
+    assert router.hot(("Q", "B", 0), night=True) == 0  # 500 m away
 
 
 def test_kernel_radius_cuts_off_far_crimes():
     router = build_router()
     add_hotspot(router, 500, 70)  # 70 m from the direct street, 130 m from P-Q
-    g = router.graph
-    assert g.edges["A", "M", 0]["hot_night"] > 0
-    assert g.edges["P", "Q", 0]["hot_night"] == 0
+    assert router.hot(("A", "M", 0), night=True) > 0
+    assert router.hot(("P", "Q", 0), night=True) == 0
 
 
 def test_night_crimes_weigh_more_at_night():
@@ -126,9 +126,8 @@ def test_darkness_from_lit_tag(tag, expected):
 
 
 def test_route_coordinates_follow_the_direction_of_travel():
-    router = build_router()
     # Store the A-M geometry backwards, as OSM sometimes does.
-    router.graph.edges["A", "M", 0]["geometry"] = LineString([(500, 0), (0, 0)])
+    router = build_router(geometry={("A", "M"): LineString([(500, 0), (0, 0)])})
     coords = router.route("A", "B").coords
     assert coords[0] == [0, 0]
     assert coords[-1] == [0, 1000]
@@ -149,3 +148,42 @@ def test_records_from_mongo_include_saved_reports():
     assert times[0] == datetime(2025, 1, 20, 23, 5)
     # 06:00 UTC is 22:00 the previous evening in Oakland
     assert times[1] == datetime(2026, 11, 7, 22, 0)
+
+
+def test_parallel_streets_use_the_cheaper_one():
+    # Two streets join A and B. Key 1 is shorter, so it carries the route
+    # until a crime lands on it.
+    G = nx.MultiDiGraph()
+    G.add_node("A", x=0, y=0)
+    G.add_node("B", x=1000, y=0)
+    near, far = LineString([(0, 0), (1000, 0)]), LineString([(0, 0), (500, 300), (1000, 0)])
+    G.add_edge("A", "B", 0, length=far.length, geometry=far)
+    G.add_edge("A", "B", 1, length=near.length, geometry=near)
+    router = R.SafetyRouter.from_pack(StreetPack.from_graph(G, [("A", "B", 0), ("A", "B", 1)], [far, near]), now=NOW)
+
+    assert router.route("A", "B").distance_m == pytest.approx(1000)
+    router.add_crimes([Point(500, 0)] * 5, ["ROBBERY"] * 5, [NIGHT_TIME] * 5)
+    result = router.route("A", "B", night=True)
+    assert result.distance_m == pytest.approx(far.length)
+    assert [300, 500] in result.coords  # [lat, lon] of the bend
+
+
+def test_unconnected_nodes_have_no_route():
+    G = nx.MultiDiGraph()
+    for name, x in (("A", 0), ("B", 100), ("C", 5000)):
+        G.add_node(name, x=x, y=0)
+    line = LineString([(0, 0), (100, 0)])
+    G.add_edge("A", "B", 0, length=100.0)
+    router = R.SafetyRouter.from_pack(StreetPack.from_graph(G, [("A", "B", 0)], [line]), now=NOW)
+    with pytest.raises(R.NoRoute):
+        router.route("A", "C")
+    assert router.route("A", "A").nodes == ["A"]
+
+
+def test_new_reports_reuse_one_spatial_index():
+    router = build_router()
+    add_hotspot(router, 500, 0, count=1)
+    tree = router._tree
+    add_hotspot(router, 0, 100, count=1)
+    assert router._tree is tree
+    assert router.hot(("A", "P", 0), night=True) > 0

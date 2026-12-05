@@ -63,7 +63,7 @@ def grid_pack():
                     geoms.append(line)
     ids = np.array(list(nodes))
     xs, ys = to_metric_xy([nodes[n][0] for n in ids], [nodes[n][1] for n in ids])
-    return StreetPack(g, keys, np.asarray(geoms, dtype=object), ids, np.column_stack([xs, ys]))
+    return StreetPack.from_graph(g, keys, geoms)
 
 
 def load_live_check():
@@ -97,7 +97,7 @@ def db(mongo_uri):
 
 @pytest.fixture(scope="module")
 def client(mongo_uri, db, tmp_path_factory):
-    graph = tmp_path_factory.mktemp("graph") / "grid.pkl.gz"
+    graph = tmp_path_factory.mktemp("graph") / "grid.npz"
     save_pack(grid_pack(), graph)
 
     patch = pytest.MonkeyPatch()

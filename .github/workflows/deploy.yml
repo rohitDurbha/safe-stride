@@ -68,7 +68,7 @@ jobs:
         id: graph-cache
         uses: actions/cache/restore@v4
         with:
-          path: backend/cache/oakland_walk.pkl.gz
+          path: backend/cache/oakland_walk.npz
           key: street-graph-${{ hashFiles('backend/street_graph.py', 'backend/routing.py', 'backend/requirements-build.txt') }}
       - name: Download and pack the Oakland street graph
         if: steps.graph-cache.outputs.cache-hit != 'true'
@@ -80,7 +80,7 @@ jobs:
         if: steps.graph-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: backend/cache/oakland_walk.pkl.gz
+          path: backend/cache/oakland_walk.npz
           key: ${{ steps.graph-cache.outputs.cache-primary-key }}
       # Matches every crime in crime_rate.csv to its nearby streets once, so
       # the function scores streets from this file on start instead of

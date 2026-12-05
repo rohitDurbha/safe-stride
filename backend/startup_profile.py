@@ -1,6 +1,6 @@
 """Time each part of a backend cold start against the real street graph.
 
-    python startup_profile.py [path/to/oakland_walk.pkl.gz]
+    python startup_profile.py [path/to/oakland_walk.npz]
 
 The first route request after the Vercel function goes idle takes about
 eleven seconds, while a warm one takes two. This repeats the work app.py does
@@ -24,8 +24,11 @@ from timing import Timer
 ROUTE_START = (37.8044, -122.2712)
 ROUTE_END = (37.8100, -122.2620)
 
+# How many crimes stand in for the reports app.py reads from MongoDB.
+REPORT_STAND_INS = 50
+
 # Heavy modules app.py pulls in before it serves anything, slowest last.
-IMPORTS = ("numpy", "shapely", "pyproj", "networkx", "flask", "pymongo", "google.genai")
+IMPORTS = ("numpy", "shapely", "pyproj", "flask", "pymongo", "geopy.geocoders")
 
 
 def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
@@ -36,7 +39,7 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
             importlib.import_module(module)
 
     from crime_index import build_index, load_index, save_index
-    from routing import SafetyRouter
+    from routing import SafetyRouter, crimes_from_records
     from street_graph import load_street_graph
 
     if crime_docs is None:
@@ -48,6 +51,11 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
         streets, _ = load_street_graph(graph_file, build=_no_build, log=lambda _msg: None)
     with timer.phase("build router"):
         router = SafetyRouter.from_pack(streets)
+    # app.py matches the reports people filed to streets on start, which
+    # builds the street shapes and their spatial index once. A few crimes
+    # stand in for those reports here.
+    with timer.phase("match reports to streets"):
+        router.add_records(*crimes_from_records(crime_docs[:REPORT_STAND_INS], []))
     # The deploy builds the crime index once, so this phase is not part of a
     # cold start. Writing and reading it back times the file the server reads.
     with timer.phase("match crimes to streets (deploy only)"):
@@ -55,7 +63,7 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
     with tempfile.TemporaryDirectory() as tmp:
         save_index(index, Path(tmp) / "index.pkl.gz")
         with timer.phase("read crime index"):
-            index = load_index(len(streets.edge_keys), Path(tmp) / "index.pkl.gz", log=lambda _msg: None)
+            index = load_index(streets.edge_count, Path(tmp) / "index.pkl.gz", log=lambda _msg: None)
     with timer.phase("score streets"):
         router.add_crime_index(index)
 
@@ -68,7 +76,7 @@ def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):
         router.route(orig, dest, night=False)
     with timer.phase("night route"):
         router.route(orig, dest, night=True)
-    timer.graph_size = (streets.graph.number_of_nodes(), streets.graph.number_of_edges())
+    timer.graph_size = (streets.node_count, streets.edge_count)
     return timer
 
 

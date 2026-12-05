@@ -64,7 +64,7 @@ The backend reads its settings from `backend/.env`, which git ignores so your cr
 | `SMTP_HOST`, `SMTP_PORT` | No | Outgoing mail server, which defaults to Gmail on port 587 |
 | `SMTP_USER`, `SMTP_PASSWORD` | No | Mail account and app password for emergency contact alerts, and alerts are skipped when either one is empty |
 | `SMTP_SENDER` | No | Display address for alerts, which falls back to `SMTP_USER` |
-| `STREET_GRAPH_PATH` | No | Where the cached Oakland walking graph is stored, which defaults to `backend/cache/oakland_walk.pkl.gz` |
+| `STREET_GRAPH_PATH` | No | Where the cached Oakland walking graph is stored, which defaults to `backend/cache/oakland_walk.npz` |
 | `CRIME_INDEX_PATH` | No | Where the crimes matched to streets are stored, which defaults to `backend/cache/oakland_crime_index.pkl.gz`. Without the file the server reads every crime from MongoDB on start |
 
 If `MONGO_URI` or `SECRET_KEY` is missing, the server stops right away with a message that names each missing variable, so you never wait for the Oakland street graph to download only to hit a configuration error. It also refuses placeholder secrets such as `dev_key`, and you can generate a proper one with this command.
@@ -73,7 +73,7 @@ If `MONGO_URI` or `SECRET_KEY` is missing, the server stops right away with a me
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The first start downloads the Oakland walking graph from OpenStreetMap, which takes a few minutes, and saves a packed copy to `backend/cache/oakland_walk.pkl.gz`. Every later start reads that file in seconds. Building it needs the packages in `backend/requirements-build.txt` (osmnx and geopandas), which `requirements-dev.txt` already includes, and you can build it ahead of time with `python street_graph.py` from the `backend` folder. The server itself only needs `backend/requirements.txt`. After the graph exists, `python crime_index.py` matches every crime in `crime_rate.csv` to its nearby streets and saves `backend/cache/oakland_crime_index.pkl.gz`, so later starts skip reading the crimes from MongoDB and the spatial query. The deploy builds it on every run. `python startup_profile.py` prints how long each part of a start takes, and a running server reports its own startup phases at `/health` (`/api/health` on the live site).
+The first start downloads the Oakland walking graph from OpenStreetMap, which takes a few minutes, and saves a packed copy to `backend/cache/oakland_walk.npz`. The file holds only plain numpy arrays (no pickle), so every later start reads it in a few milliseconds, and routes are found with a small Dijkstra search over those arrays, so the server does not need networkx. Building it needs the packages in `backend/requirements-build.txt` (osmnx and geopandas), which `requirements-dev.txt` already includes, and you can build it ahead of time with `python street_graph.py` from the `backend` folder. The server itself only needs `backend/requirements.txt`. After the graph exists, `python crime_index.py` matches every crime in `crime_rate.csv` to its nearby streets and saves `backend/cache/oakland_crime_index.pkl.gz`, so later starts skip reading the crimes from MongoDB and the spatial query. The deploy builds it on every run. `python startup_profile.py` prints how long each part of a start takes, and a running server reports its own startup phases at `/health` (`/api/health` on the live site).
 
 ## Tests
 
@@ -158,7 +158,7 @@ The app is one full screen map in the style of Google Maps, built mobile first. 
 
 ## Built with
 
-The frontend uses Vite, React, TypeScript, Tailwind CSS, a few shadcn and Radix components, Leaflet with OpenStreetMap or CARTO tiles, Nominatim for address search and the Web Speech API for spoken reports. The backend uses Flask, MongoDB Atlas, networkx and shapely for routing over an OpenStreetMap walking graph built with osmnx, and Gemini for report classification. Vercel hosts both halves and GitHub Actions tests and deploys them.
+The frontend uses Vite, React, TypeScript, Tailwind CSS, a few shadcn and Radix components, Leaflet with OpenStreetMap or CARTO tiles, Nominatim for address search and the Web Speech API for spoken reports. The backend uses Flask, MongoDB Atlas, numpy and shapely for routing over an OpenStreetMap walking graph built with osmnx and networkx, and Gemini for report classification. Vercel hosts both halves and GitHub Actions tests and deploys them.
 
 ## Sign in
 

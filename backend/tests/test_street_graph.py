@@ -6,7 +6,7 @@ import pytest
 from shapely.geometry import LineString
 
 import street_graph
-from routing import SafetyRouter, to_metric_xy
+from routing import UNKNOWN_LIGHTING_PENALTY, UNLIT_PENALTY, SafetyRouter, to_metric_xy
 from street_graph import DEFAULT_GRAPH_PATH, StreetPack, graph_path, load_street_graph
 
 
@@ -20,11 +20,11 @@ def test_graph_path_defaults_to_the_backend_cache_folder():
 
 
 def test_graph_path_reads_street_graph_path():
-    assert graph_path({"STREET_GRAPH_PATH": "/data/g.pkl.gz"}) == Path("/data/g.pkl.gz")
+    assert graph_path({"STREET_GRAPH_PATH": "/data/g.npz"}) == Path("/data/g.npz")
 
 
 def test_reads_the_cached_file_without_downloading(tmp_path):
-    cached = tmp_path / "g.pkl.gz"
+    cached = tmp_path / "g.npz"
     cached.write_bytes(b"x")
 
     def no_build():
@@ -36,7 +36,7 @@ def test_reads_the_cached_file_without_downloading(tmp_path):
 
 
 def test_builds_and_saves_when_the_cache_is_missing(tmp_path):
-    target = tmp_path / "nested" / "g.pkl.gz"
+    target = tmp_path / "nested" / "g.npz"
     saved = []
 
     pack, source = load_street_graph(
@@ -56,7 +56,7 @@ def test_a_failed_save_still_returns_the_built_pack(tmp_path):
 
     messages = []
     pack, source = load_street_graph(
-        tmp_path / "g.pkl.gz", build=lambda: "fresh pack", save=read_only, log=messages.append
+        tmp_path / "g.npz", build=lambda: "fresh pack", save=read_only, log=messages.append
     )
     assert (pack, source) == ("fresh pack", "download")
     assert any("Could not save" in m for m in messages)
@@ -78,7 +78,7 @@ def tiny_pack():
         geoms.append(LineString(zip(xs, ys)))
     ids = np.array(list(NODES))
     xs, ys = to_metric_xy([NODES[n][0] for n in ids], [NODES[n][1] for n in ids])
-    return StreetPack(g, keys, np.asarray(geoms, dtype=object), ids, np.column_stack([xs, ys]))
+    return StreetPack.from_graph(g, keys, geoms)
 
 
 def test_nearest_node_finds_the_closest_intersection():
@@ -89,7 +89,7 @@ def test_nearest_node_finds_the_closest_intersection():
 
 
 def test_save_and_read_round_trip_feeds_the_router(tmp_path):
-    path = tmp_path / "cache" / "g.pkl.gz"
+    path = tmp_path / "cache" / "g.npz"
     street_graph.save_pack(tiny_pack(), path)
     assert path.is_file()
     assert not path.with_name(path.name + ".tmp").exists()
@@ -102,7 +102,7 @@ def test_save_and_read_round_trip_feeds_the_router(tmp_path):
 
 
 def test_reading_a_pack_from_another_version_asks_for_a_rebuild(tmp_path, monkeypatch):
-    path = tmp_path / "g.pkl.gz"
+    path = tmp_path / "g.npz"
     street_graph.save_pack(tiny_pack(), path)
     monkeypatch.setattr(street_graph, "PACK_VERSION", 99)
     with pytest.raises(ValueError, match="rebuild"):
@@ -119,10 +119,14 @@ def test_pack_graph_keeps_only_what_routing_needs():
 
     pack = street_graph.pack_graph(g)
 
-    assert set(pack.graph.edges[1, 2, 0]) == {"length", "lit"}
-    assert set(pack.graph.edges[2, 3, 0]) == {"length", "geometry"}
-    assert set(pack.graph.nodes[1]) == {"x", "y"}
     assert sorted(pack.edge_keys) == [(1, 2, 0), (2, 3, 0)]
+    by_key = {key: i for i, key in enumerate(pack.edge_keys)}
+    assert pack.dark[by_key[1, 2, 0]] == UNLIT_PENALTY
+    assert pack.dark[by_key[2, 3, 0]] == UNKNOWN_LIGHTING_PENALTY
+    assert pack.length.tolist() == [300.0, 300.0]
+    # Only plain numeric arrays, so the file never needs pickle.
+    for name in street_graph.PACK_ARRAYS:
+        assert getattr(pack, name).dtype != object, name
     # Shapes are in metres, so a 300 m street is roughly 300 long.
     lengths = sorted(geom.length for geom in pack.metric_geoms)
     assert 250 < lengths[0] < 450
@@ -158,21 +162,43 @@ def test_download_reports_every_server_when_all_fail():
 
 def test_a_pack_built_by_running_the_script_can_be_read_by_the_server(tmp_path, monkeypatch):
     # The deploy runs "python street_graph.py", which executes the file as
-    # __main__. The saved pickle must still load in the server process.
-    import pickletools
+    # __main__. The saved file must still load in the server process.
     import runpy
     import sys
 
-    out = tmp_path / "g.pkl.gz"
+    out = tmp_path / "g.npz"
     monkeypatch.setattr(street_graph, "build_pack", tiny_pack)
     monkeypatch.setattr(sys, "argv", ["street_graph.py", str(out)])
     runpy.run_path(street_graph.__file__, run_name="__main__")
 
-    import gzip
-
-    raw = gzip.decompress(out.read_bytes())
-    assert b"__main__" not in b"".join(
-        str(arg).encode() for _, arg, _ in pickletools.genops(raw) if arg is not None
-    )
+    with np.load(out, allow_pickle=False) as data:
+        assert set(data.files) == {"version", *street_graph.PACK_ARRAYS}
     pack = street_graph.read_pack(out)
     assert type(pack) is StreetPack
+    assert SafetyRouter.from_pack(pack).route(1, 3).nodes == [1, 2, 3]
+
+
+def test_reading_a_file_with_pickled_objects_is_refused(tmp_path):
+    path = tmp_path / "g.npz"
+    arrays = {name: getattr(tiny_pack(), name) for name in street_graph.PACK_ARRAYS}
+    arrays["node_ids"] = np.array([object()] * 3, dtype=object)
+    with open(path, "wb") as fh:
+        np.savez(fh, version=np.array(street_graph.PACK_VERSION), **arrays)
+    with pytest.raises(ValueError, match="allow_pickle"):
+        street_graph.read_pack(path)
+
+
+def test_map_lines_run_from_the_start_of_each_street():
+    g = nx.MultiDiGraph(crs="epsg:4326")
+    for n, (lon, lat) in NODES.items():
+        g.add_node(n, x=lon, y=lat)
+    bend = (-122.2690, 37.8050)
+    # OSM stored this shape from 2 to 1, the edge runs from 1 to 2.
+    g.add_edge(1, 2, 0, length=300.0, geometry=LineString([NODES[2], bend, NODES[1]]))
+    g.add_edge(2, 3, 0, length=300.0)
+    keys = [(1, 2, 0), (2, 3, 0)]
+    pack = StreetPack.from_graph(g, keys, [LineString([(0, 0), (1, 1)])] * 2)
+
+    assert pack.edge_line(0) == [[NODES[1][1], NODES[1][0]], [bend[1], bend[0]], [NODES[2][1], NODES[2][0]]]
+    assert pack.edge_line(1) == [[NODES[2][1], NODES[2][0]], [NODES[3][1], NODES[3][0]]]
+    assert pack.metric_geoms[0].length == pytest.approx(2 ** 0.5)
