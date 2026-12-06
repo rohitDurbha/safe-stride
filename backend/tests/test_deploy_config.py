@@ -43,5 +43,5 @@ def test_root_requirements_match_the_backend_runtime_packages():
 
 def test_runtime_requirements_leave_out_the_heavy_graph_builders():
     runtime = (ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8").lower()
-    for heavy in ("osmnx", "geopandas", "pandas", "gunicorn"):
+    for heavy in ("osmnx", "geopandas", "pandas", "gunicorn", "pyproj"):
         assert f"\n{heavy}\n" not in f"\n{runtime}\n"

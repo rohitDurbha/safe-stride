@@ -3,4 +3,5 @@
 -r requirements.txt
 osmnx
 geopandas
+pyproj
 networkx

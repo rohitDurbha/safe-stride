@@ -5,7 +5,6 @@ flask_pymongo
 flask_cors
 numpy
 shapely
-pyproj
 geopy
 bcrypt
 PyJWT

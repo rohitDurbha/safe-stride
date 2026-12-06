@@ -247,18 +247,48 @@ def crimes_from_records(crime_docs, report_docs):
     return lons, lats, types, times
 
 
-_TO_METRIC = None
+# WGS84 and UTM zone 10N, for the projection below.
+_WGS84_A = 6378137.0
+_WGS84_F = 1 / 298.257223563
+_UTM_K0 = 0.9996
+_UTM_FALSE_EASTING = 500000.0
+_UTM_ZONE_10_MERIDIAN = np.radians(-123.0)
+
+
+def _utm_series():
+    n = _WGS84_F / (2 - _WGS84_F)
+    rect = _WGS84_A / (1 + n) * (1 + n**2 / 4 + n**4 / 64)
+    alphas = (
+        n / 2 - 2 * n**2 / 3 + 5 * n**3 / 16,
+        13 * n**2 / 48 - 3 * n**3 / 5,
+        61 * n**3 / 240,
+    )
+    return n, rect, alphas
+
+
+_UTM_N, _UTM_RECT, _UTM_ALPHAS = _utm_series()
 
 
 def to_metric_xy(lons, lats):
-    """Project WGS84 lon/lat lists to METRIC_CRS x/y arrays in metres."""
-    global _TO_METRIC
-    if _TO_METRIC is None:
-        from pyproj import Transformer
+    """Project WGS84 lon/lat lists to METRIC_CRS (UTM zone 10N) x/y in metres.
 
-        _TO_METRIC = Transformer.from_crs("EPSG:4326", METRIC_CRS, always_xy=True)
-    xs, ys = _TO_METRIC.transform(np.asarray(lons, dtype=float), np.asarray(lats, dtype=float))
-    return np.atleast_1d(xs), np.atleast_1d(ys)
+    This is the Krueger series for the transverse Mercator projection, which
+    agrees with PROJ to well under a millimetre across the Bay Area
+    (test_routing.py compares it with pyproj). Doing it in numpy keeps
+    pyproj and its 35 MB of libraries and grid data out of the function.
+    """
+    lon = np.radians(np.atleast_1d(np.asarray(lons, dtype=float)))
+    lat = np.radians(np.atleast_1d(np.asarray(lats, dtype=float)))
+    e_term = 2 * np.sqrt(_UTM_N) / (1 + _UTM_N)
+    t = np.sinh(np.arctanh(np.sin(lat)) - e_term * np.arctanh(e_term * np.sin(lat)))
+    dlon = lon - _UTM_ZONE_10_MERIDIAN
+    xi = np.arctan2(t, np.cos(dlon))
+    eta = np.arctanh(np.sin(dlon) / np.sqrt(1 + t**2))
+    easting, northing = eta.copy(), xi.copy()
+    for j, alpha in enumerate(_UTM_ALPHAS, start=1):
+        easting += alpha * np.cos(2 * j * xi) * np.sinh(2 * j * eta)
+        northing += alpha * np.sin(2 * j * xi) * np.cosh(2 * j * eta)
+    return _UTM_FALSE_EASTING + _UTM_K0 * _UTM_RECT * easting, _UTM_K0 * _UTM_RECT * northing
 
 
 def to_metric_points(lons, lats):

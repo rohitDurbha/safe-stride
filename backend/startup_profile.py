@@ -28,7 +28,7 @@ ROUTE_END = (37.8100, -122.2620)
 REPORT_STAND_INS = 50
 
 # Heavy modules app.py pulls in before it serves anything, slowest last.
-IMPORTS = ("numpy", "shapely", "pyproj", "flask", "pymongo", "geopy.geocoders")
+IMPORTS = ("numpy", "shapely", "flask", "pymongo")
 
 
 def profile(graph_file=None, crime_docs=None, timer=None, imports=IMPORTS):

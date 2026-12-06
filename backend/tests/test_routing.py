@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import networkx as nx
+import numpy as np
 import pytest
 from shapely.geometry import LineString, Point
 
@@ -187,3 +188,24 @@ def test_new_reports_reuse_one_spatial_index():
     add_hotspot(router, 0, 100, count=1)
     assert router._tree is tree
     assert router.hot(("A", "P", 0), night=True) > 0
+
+
+def test_numpy_projection_matches_pyproj_across_the_bay_area():
+    pyproj = pytest.importorskip("pyproj")
+    rng = np.random.default_rng(7)
+    lons = rng.uniform(-122.6, -121.8, 20_000)
+    lats = rng.uniform(37.3, 38.2, 20_000)
+    reference = pyproj.Transformer.from_crs("EPSG:4326", R.METRIC_CRS, always_xy=True)
+    want_x, want_y = reference.transform(lons, lats)
+    got_x, got_y = R.to_metric_xy(lons, lats)
+    # Well under a millimetre everywhere.
+    assert np.abs(got_x - want_x).max() < 1e-3
+    assert np.abs(got_y - want_y).max() < 1e-3
+
+
+def test_numpy_projection_takes_single_points_and_empty_lists():
+    xs, ys = R.to_metric_xy(-122.2712, 37.8044)
+    assert xs.shape == ys.shape == (1,)
+    assert abs(xs[0] - 564156.707) < 0.01 and abs(ys[0] - 4184363.275) < 0.01
+    xs, ys = R.to_metric_xy([], [])
+    assert xs.shape == ys.shape == (0,)
