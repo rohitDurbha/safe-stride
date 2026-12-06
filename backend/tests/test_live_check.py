@@ -128,6 +128,7 @@ def test_health_after_a_cold_route_splits_the_whole_wait(capsys):
     }
     live_check.run("https://example.test", [route, health], lambda base, c: replies[c.name])
     out = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert "when app.py started the machine was up 1.5s and the process 0.9s" in out
     assert "first route waited 5.8s" in out
     split = out[out.index("first route waited 5.8s") + 1:]
     assert split == [

@@ -101,6 +101,10 @@ def startup_lines(resp: Response, earlier: dict[str, Response] | None = None) ->
     ranked = sorted(phases.items(), key=lambda item: item[1], reverse=True)
     lines = [f"startup {data.get('startup_total_seconds')}s, up {data.get('uptime_seconds')}s"]
     lines += [f"{seconds:6.2f}s  {name}" for name, seconds in ranked]
+    boot = data.get("boot_seconds") or {}
+    if boot:
+        lines.append(f"when app.py started the machine was up {boot.get('machine up')}s "
+                     f"and the process {boot.get('process up')}s")
     route = (earlier or {}).get("route")
     split = cold_start_split(data, route.seconds) if route else None
     if split:
