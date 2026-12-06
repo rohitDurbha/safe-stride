@@ -41,3 +41,30 @@ class Timer:
         if cold_until:
             lines.append(f"{'cold start through ' + cold_until:<{width}}  {self.total(cold_until):6.2f}s")
         return "\n".join(lines)
+
+
+def boot_ages(proc="/proc", ticks_per_second=None):
+    """How long the machine and this process had been up, in seconds.
+
+    app.py calls this before its first import. On the live function the
+    first route waits several seconds longer than the startup the app times
+    itself, and these two numbers split that gap: the process age is time
+    spent starting Python and the platform's handler before app.py runs,
+    and the machine age also covers booting the machine. Whatever is left
+    happened before the machine started, such as fetching the bundle.
+    Returns an empty dict where /proc is not available.
+    """
+    import os
+    from pathlib import Path
+
+    try:
+        machine_up = float(Path(proc, "uptime").read_text().split()[0])
+        stat = Path(proc, "self", "stat").read_text()
+        # The command name is in parentheses and may hold spaces, so count
+        # fields from the closing one. starttime is field 22 of the file.
+        started_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+        ticks = ticks_per_second or os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return {}
+    process_up = max(machine_up - started_ticks / ticks, 0.0)
+    return {"machine up": round(machine_up, 2), "process up": round(process_up, 2)}

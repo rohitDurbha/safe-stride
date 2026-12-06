@@ -13,6 +13,32 @@ import math
 OAKLAND_VIEWBOX = [(37.90, -122.35), (37.70, -122.15)]
 
 
+class LazyGeocoder:
+    """Nominatim, imported the first time an address has to be looked up.
+
+    geopy pulls in requests and urllib3, about a fifth of every module the
+    function loads, and routes picked from suggestions arrive as coordinates
+    that never need it. Importing it on first use keeps it out of the cold
+    start before the first route.
+    """
+
+    def __init__(self, factory=None, **options):
+        self._factory = factory or _nominatim
+        self._options = options
+        self._geolocator = None
+
+    def geocode(self, query, **kwargs):
+        if self._geolocator is None:
+            self._geolocator = self._factory(**self._options)
+        return self._geolocator.geocode(query, **kwargs)
+
+
+def _nominatim(**options):
+    from geopy.geocoders import Nominatim
+
+    return Nominatim(**options)
+
+
 class EndpointError(ValueError):
     def __init__(self, message, status=400):
         super().__init__(message)

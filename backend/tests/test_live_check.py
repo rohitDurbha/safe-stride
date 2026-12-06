@@ -111,3 +111,35 @@ def test_a_failing_check_prints_no_details(capsys):
     check = check_named("backend startup timings")
     live_check.run("https://example.test", [check], lambda base, c: Response(500, b"boom"))
     assert len(capsys.readouterr().out.splitlines()) == 1
+
+
+def test_health_after_a_cold_route_splits_the_whole_wait(capsys):
+    route, health = check_named("route"), check_named("backend startup timings")
+    body = {
+        "status": "ok",
+        "uptime_seconds": 0.1,
+        "startup_seconds": {"import Flask and pymongo": 1.0, "score streets": 0.4},
+        "startup_total_seconds": 2.4,
+        "boot_seconds": {"machine up": 1.5, "process up": 0.9},
+    }
+    replies = {
+        "route": Response(200, json.dumps({"route": [[1, 2], [3, 4]]}).encode(), seconds=5.8),
+        "backend startup timings": Response(200, json.dumps(body).encode()),
+    }
+    live_check.run("https://example.test", [route, health], lambda base, c: replies[c.name])
+    out = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert "first route waited 5.8s" in out
+    split = out[out.index("first route waited 5.8s") + 1:]
+    assert split == [
+        "2.40s  app startup in app.py",
+        "0.90s  process before app.py",
+        "0.60s  machine boot before the process",
+        "1.90s  before the machine was up, and the network",
+    ]
+
+
+def test_no_split_when_the_route_hit_a_warm_instance_or_boot_ages_are_missing():
+    health = {"startup_total_seconds": 2.4, "uptime_seconds": 300.0,
+              "boot_seconds": {"machine up": 1.5, "process up": 0.9}}
+    assert live_check.cold_start_split(health, 0.3) is None
+    assert live_check.cold_start_split({**health, "uptime_seconds": 0.1, "boot_seconds": {}}, 5.0) is None

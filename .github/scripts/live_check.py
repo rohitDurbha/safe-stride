@@ -46,7 +46,8 @@ class Check:
     content: Callable[[Response], str | None] | None = None
     timeout: float = 30
     # Extra lines printed under a passing check, such as startup timings.
-    details: Callable[[Response], list[str]] | None = None
+    # Called with the reply and the replies to the checks before it, by name.
+    details: Callable[[Response, dict[str, Response]], list[str]] | None = None
 
 
 def has_app_shell(resp: Response) -> str | None:
@@ -87,14 +88,45 @@ def has_startup_timings(resp: Response) -> str | None:
     return None
 
 
-def startup_lines(resp: Response) -> list[str]:
-    """Show where this function instance spent its startup, slowest first."""
+def startup_lines(resp: Response, earlier: dict[str, Response] | None = None) -> list[str]:
+    """Show where this function instance spent its startup, slowest first.
+
+    When the route just before was the instance's first request, also split
+    the whole wait for that route into the app's own startup, the time the
+    process ran before app.py, the machine boot before the process, and
+    whatever happened before the machine was up.
+    """
     data = resp.json() or {}
     phases = data.get("startup_seconds") or {}
     ranked = sorted(phases.items(), key=lambda item: item[1], reverse=True)
     lines = [f"startup {data.get('startup_total_seconds')}s, up {data.get('uptime_seconds')}s"]
     lines += [f"{seconds:6.2f}s  {name}" for name, seconds in ranked]
+    route = (earlier or {}).get("route")
+    split = cold_start_split(data, route.seconds) if route else None
+    if split:
+        lines.append(f"first route waited {route.seconds:.1f}s")
+        lines += [f"{seconds:6.2f}s  {name}" for name, seconds in split]
     return lines
+
+
+def cold_start_split(health: dict, route_seconds: float) -> list[tuple[str, float]] | None:
+    """Split a cold route's wait, or None when the route hit a warm instance."""
+    boot = health.get("boot_seconds") or {}
+    startup = health.get("startup_total_seconds")
+    uptime = health.get("uptime_seconds")
+    machine, process = boot.get("machine up"), boot.get("process up")
+    numbers = (startup, uptime, machine, process)
+    if not all(isinstance(n, (int, float)) for n in numbers):
+        return None
+    # An instance that was already up before the route started was warm.
+    if uptime > route_seconds:
+        return None
+    return [
+        ("app startup in app.py", startup),
+        ("process before app.py", process),
+        ("machine boot before the process", max(machine - process, 0.0)),
+        ("before the machine was up, and the network", max(route_seconds - startup - machine, 0.0)),
+    ]
 
 
 CHECKS = [
@@ -150,6 +182,7 @@ def evaluate(check: Check, resp: Response) -> str | None:
 
 def run(base: str, checks=CHECKS, fetcher=fetch) -> list[tuple[Check, str | None]]:
     results = []
+    seen: dict[str, Response] = {}
     for check in checks:
         resp = fetcher(base, check)
         problem = evaluate(check, resp)
@@ -157,8 +190,9 @@ def run(base: str, checks=CHECKS, fetcher=fetch) -> list[tuple[Check, str | None
         print(f"{mark} {check.method:<4} {check.path.split('?')[0]:<22} {resp.status} "
               f"{resp.seconds:5.1f}s  {check.name}" + (f"  ({problem})" if problem else ""))
         if problem is None and check.details:
-            for line in check.details(resp):
+            for line in check.details(resp, seen):
                 print(f"       {line}")
+        seen[check.name] = resp
         results.append((check, problem))
     return results
 

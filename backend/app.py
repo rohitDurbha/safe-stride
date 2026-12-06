@@ -3,11 +3,20 @@ import time
 # Started before the heavy imports below, so /health can report how long they took.
 _BOOT_STARTED = time.perf_counter()
 
-from flask import Flask, request, jsonify
-from flask_pymongo import PyMongo
+from timing import Timer, boot_ages  # noqa: E402
 
-from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
-from prefetch import Prefetch
+# How long the machine and this process were up before app.py started, so
+# the live check can tell a slow platform boot from a slow app startup.
+BOOT_AGES = boot_ages()
+startup = Timer()
+startup.add("import timing", time.perf_counter() - _BOOT_STARTED)
+
+with startup.phase("import Flask and pymongo"):
+    from flask import Flask, request, jsonify
+    from flask_pymongo import PyMongo
+
+    from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
+    from prefetch import Prefetch
 
 # Stop right away when a required setting is missing, before anything slow.
 check_required_settings()
@@ -22,23 +31,23 @@ mongo = PyMongo(app)
 REPORT_FIELDS = {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}
 reports_read = Prefetch(lambda: list(mongo.db.incident_reports.find({}, REPORT_FIELDS)), name="read-reports")
 
-from flask_cors import CORS  # noqa: E402
-from geopy.geocoders import Nominatim  # noqa: E402
+with startup.phase("import numpy and shapely"):
+    import numpy  # noqa: F401
+    import shapely  # noqa: F401
 
-from accounts import TokenSigner, create_accounts_blueprint  # noqa: E402
-from crime_index import load_index as load_crime_index  # noqa: E402
-from geocoding import EndpointError, resolve_endpoints  # noqa: E402
-from heatmap import crime_cells, heatmap_points  # noqa: E402
-from gemini_budget import GeminiBudget  # noqa: E402
-from mailer import send_email  # noqa: E402
-from report_classifier import classify_incident  # noqa: E402
-from reports import create_reports_blueprint  # noqa: E402
-from routing import SafetyRouter, crimes_from_records, is_night, local_now  # noqa: E402
-from street_graph import load_street_graph  # noqa: E402
-from timing import Timer  # noqa: E402
+with startup.phase("import the rest"):
+    from flask_cors import CORS
 
-startup = Timer()
-startup.add("import modules", time.perf_counter() - _BOOT_STARTED)
+    from accounts import TokenSigner, create_accounts_blueprint
+    from crime_index import load_index as load_crime_index
+    from geocoding import EndpointError, LazyGeocoder, resolve_endpoints
+    from heatmap import crime_cells, heatmap_points
+    from gemini_budget import GeminiBudget
+    from mailer import send_email
+    from report_classifier import classify_incident
+    from reports import create_reports_blueprint
+    from routing import SafetyRouter, crimes_from_records, is_night, local_now
+    from street_graph import load_street_graph
 
 # === Street graph and safety scores ===
 # Read the walking graph from the file baked into the image (or built on the
@@ -99,6 +108,10 @@ def classify_report(transcript):
 
 app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_report, rescore_report, send_email))
 
+# Addresses are looked up through Nominatim, which is only imported the
+# first time a route arrives as text instead of coordinates.
+geolocator = LazyGeocoder(user_agent="safestride", timeout=10)
+
 STARTED_AT = time.monotonic()
 print("Startup took " + ", ".join(f"{name} {seconds:.2f}s" for name, seconds in startup.phases))
 
@@ -115,13 +128,13 @@ def health():
         "uptime_seconds": round(time.monotonic() - STARTED_AT, 1),
         "startup_seconds": startup.as_dict(),
         "startup_total_seconds": round(startup.total(), 2),
+        "boot_seconds": BOOT_AGES,
     })
 
 
 @app.route("/safe_path", methods=["GET"])
 def get_route():
     try:
-        geolocator = Nominatim(user_agent="safestride", timeout=10)
         (start_lat, start_lon), (end_lat, end_lon) = resolve_endpoints(request.args, geolocator)
     except EndpointError as e:
         return jsonify({"error": str(e)}), e.status

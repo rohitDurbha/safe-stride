@@ -1,8 +1,13 @@
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from geocoding import EndpointError, resolve_endpoints
+from geocoding import EndpointError, LazyGeocoder, resolve_endpoints
+
+BACKEND = Path(__file__).resolve().parents[1]
 
 PLACES = {
     "Oakland Convention Center": (37.8007, -122.2733),
@@ -76,3 +81,31 @@ def test_missing_or_bad_input_is_a_400(args):
     with pytest.raises(EndpointError) as error:
         resolve_endpoints(args, FakeGeolocator())
     assert error.value.status == 400
+
+
+def test_lazy_geocoder_builds_the_real_one_only_when_an_address_is_looked_up():
+    built = []
+
+    def factory(**options):
+        built.append(options)
+        return FakeGeolocator()
+
+    geolocator = LazyGeocoder(factory, user_agent="safestride", timeout=10)
+    coordinates = {"start_lat": "37.8044", "start_lon": "-122.2711", "end_lat": "37.81", "end_lon": "-122.262"}
+    resolve_endpoints(coordinates, geolocator)
+    assert built == []
+
+    resolve_endpoints({"destination": "UC Office of the President", "start_lat": "37.8", "start_lon": "-122.27"}, geolocator)
+    resolve_endpoints({"destination": "Oakland Convention Center", "start_lat": "37.8", "start_lon": "-122.27"}, geolocator)
+    assert built == [{"user_agent": "safestride", "timeout": 10}]
+
+
+def test_importing_geocoding_and_routing_by_coordinates_does_not_load_geopy():
+    code = (
+        "import sys; from geocoding import LazyGeocoder, resolve_endpoints; "
+        "resolve_endpoints({'start_lat': '37.8', 'start_lon': '-122.27', 'end_lat': '37.81', 'end_lon': '-122.26'}, "
+        "LazyGeocoder(user_agent='safestride')); "
+        "print('geopy' in sys.modules)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], cwd=BACKEND, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
