@@ -135,8 +135,31 @@ def test_health_after_a_cold_route_splits_the_whole_wait(capsys):
         "2.40s  app startup in app.py",
         "0.90s  process before app.py",
         "0.60s  machine boot before the process",
-        "1.90s  before the machine was up, and the network",
+        "1.90s  instance assignment and the network",
     ]
+
+
+def test_a_machine_booted_before_the_request_adds_nothing_to_the_wait():
+    # The December 6, 2026 Live check. Vercel had booted the machine a minute
+    # before the request, so none of its 60 s of uptime belongs in a 3.5 s wait.
+    health = {"startup_total_seconds": 2.29, "uptime_seconds": 0.4,
+              "boot_seconds": {"machine up": 60.42, "process up": 0.19}}
+    split = dict(live_check.cold_start_split(health, 3.5))
+    assert split["machine boot before the process"] == 0.0
+    assert split["process before app.py"] == 0.19
+    assert round(split["instance assignment and the network"], 2) == 1.02
+    assert round(sum(split.values()), 2) == 3.5
+
+
+def test_the_split_never_exceeds_the_wait():
+    # A process that was up longer than the gap before app.py is capped too.
+    health = {"startup_total_seconds": 1.0, "uptime_seconds": 0.1,
+              "boot_seconds": {"machine up": 9.0, "process up": 5.0}}
+    split = dict(live_check.cold_start_split(health, 2.0))
+    assert split["process before app.py"] == 1.0
+    assert split["machine boot before the process"] == 0.0
+    assert split["instance assignment and the network"] == 0.0
+    assert round(sum(split.values()), 2) == 2.0
 
 
 def test_no_split_when_the_route_hit_a_warm_instance_or_boot_ages_are_missing():

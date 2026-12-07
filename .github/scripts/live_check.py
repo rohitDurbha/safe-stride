@@ -93,8 +93,8 @@ def startup_lines(resp: Response, earlier: dict[str, Response] | None = None) ->
 
     When the route just before was the instance's first request, also split
     the whole wait for that route into the app's own startup, the time the
-    process ran before app.py, the machine boot before the process, and
-    whatever happened before the machine was up.
+    process ran before app.py, any machine boot after the request was sent,
+    and the rest, which is the platform assigning an instance and the network.
     """
     data = resp.json() or {}
     phases = data.get("startup_seconds") or {}
@@ -125,11 +125,18 @@ def cold_start_split(health: dict, route_seconds: float) -> list[tuple[str, floa
     # An instance that was already up before the route started was warm.
     if uptime > route_seconds:
         return None
+    # Only what happened after the request was sent belongs in the wait.
+    # Vercel often hands a request to a machine it booted well before, so a
+    # machine that was already up longer than the gap before app.py adds
+    # nothing, and the process is capped by that gap the same way.
+    before_app = max(route_seconds - startup, 0.0)
+    process_part = min(max(process, 0.0), before_app)
+    machine_part = max(machine - process, 0.0) if machine <= before_app else 0.0
     return [
         ("app startup in app.py", startup),
-        ("process before app.py", process),
-        ("machine boot before the process", max(machine - process, 0.0)),
-        ("before the machine was up, and the network", max(route_seconds - startup - machine, 0.0)),
+        ("process before app.py", process_part),
+        ("machine boot before the process", machine_part),
+        ("instance assignment and the network", before_app - process_part - machine_part),
     ]
 
 
