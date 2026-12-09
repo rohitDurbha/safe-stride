@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contactStatus, emailAlertsOn, reportToast } from "./reportAlert";
+import { MAX_REPORT_CHARS, cleanReportText, contactStatus, emailAlertsOn, reportToast } from "./reportAlert";
 
 describe("contactStatus", () => {
   it("reads the status the backend sends", () => {
@@ -42,5 +42,13 @@ describe("emailAlertsOn", () => {
     expect(emailAlertsOn({ email: false })).toBe(false);
     expect(emailAlertsOn({})).toBeNull();
     expect(emailAlertsOn(null)).toBeNull();
+  });
+});
+
+describe("cleanReportText", () => {
+  it("trims, rejects blank text and caps at the backend's limit", () => {
+    expect(cleanReportText("  a man followed me  ")).toBe("a man followed me");
+    expect(cleanReportText("   \n ")).toBe("");
+    expect(cleanReportText("a".repeat(5000))).toHaveLength(MAX_REPORT_CHARS);
   });
 });

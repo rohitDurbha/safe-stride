@@ -56,3 +56,11 @@ export function emailAlertsOn(reply: unknown): boolean | null {
   const email = (reply && typeof reply === "object" ? reply : {}) as { email?: unknown };
   return typeof email.email === "boolean" ? email.email : null;
 }
+
+/** The backend keeps at most this many characters of a report. */
+export const MAX_REPORT_CHARS = 2000;
+
+/** Trim a typed report and cap it at the length the backend keeps. */
+export function cleanReportText(raw: string): string {
+  return raw.trim().slice(0, MAX_REPORT_CHARS).trim();
+}

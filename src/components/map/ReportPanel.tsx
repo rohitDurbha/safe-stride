@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, LogIn, MailX, MapPin, Mic, Square, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, LogIn, MailX, MapPin, Mic, Send, Square, UserRound } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl, jsonHeaders, readToken } from '@/lib/api';
-import { contactStatus, emailAlertsOn, reportToast } from '@/lib/reportAlert';
+import { MAX_REPORT_CHARS, cleanReportText, contactStatus, emailAlertsOn, reportToast } from '@/lib/reportAlert';
 import { cn } from '@/lib/utils';
 import type { LatLon } from '@/lib/mapSetup';
 import type { StoredUser } from '@/lib/storedUser';
@@ -45,7 +45,7 @@ export const ReportHeader = ({ onBack }: { onBack: () => void }) => (
     </Button>
     <div>
       <p className="text-[19px] font-semibold tracking-tight">Report an incident</p>
-      <p className="text-[13px] text-muted-foreground">Describe what happened out loud</p>
+      <p className="text-[13px] text-muted-foreground">Say or type what happened</p>
     </div>
   </div>
 );
@@ -59,6 +59,7 @@ interface ReportBodyProps {
 export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
+  const [typed, setTyped] = useState('');
   const [gps, setGps] = useState<LatLon | null>(null);
   const [gpsDenied, setGpsDenied] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -92,9 +93,9 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
   const location = gps ?? fallbackLocation;
   const contact = user?.emergency_contact?.email;
 
-  const submit = async (text: string) => {
+  const submit = async (text: string): Promise<boolean> => {
     const token = readToken();
-    if (!token) return;
+    if (!token) return false;
     setPhase('sending');
     try {
       const res = await fetch(apiUrl('/report_audio'), {
@@ -113,6 +114,7 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
         title: message.title,
         description: message.description,
       });
+      return true;
     } catch (err) {
       setPhase('idle');
       toast({
@@ -120,13 +122,22 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
         title: 'Report not sent',
         description: err instanceof Error && err.message !== 'Failed to fetch' ? err.message : 'Check your connection and try again.',
       });
+      return false;
     }
+  };
+
+  const sendTyped = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = cleanReportText(typed);
+    if (!text || phase === 'sending' || phase === 'recording') return;
+    setTranscript(text);
+    if (await submit(text)) setTyped('');
   };
 
   const start = () => {
     const Recognition = speechRecognition();
     if (!Recognition) {
-      toast({ variant: 'destructive', title: 'Voice input unavailable', description: 'Try Chrome, Edge or Safari.' });
+      toast({ variant: 'destructive', title: 'Voice input unavailable', description: 'Type what happened in the box below instead.' });
       return;
     }
     const recognition = new Recognition();
@@ -197,6 +208,25 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
           <p className="max-w-sm rounded-2xl bg-muted px-4 py-3 text-center text-[14px] italic animate-fade-up">“{transcript}”</p>
         )}
       </div>
+
+      <form onSubmit={sendTyped} className="flex items-end gap-2">
+        <label htmlFor="typed-report" className="sr-only">Type what happened</label>
+        <textarea
+          id="typed-report"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          maxLength={MAX_REPORT_CHARS}
+          rows={2}
+          placeholder="Or type what happened"
+          disabled={phase === 'sending'}
+          className="min-h-[52px] flex-1 resize-none rounded-2xl border border-border/70 bg-background px-4 py-3 text-[16px] leading-snug placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 md:text-[14px]"
+        />
+        <Button type="submit" size="icon" aria-label="Send typed report"
+          disabled={!cleanReportText(typed) || phase === 'sending' || recording}
+          className="h-[52px] w-[52px] shrink-0 rounded-2xl">
+          <Send />
+        </Button>
+      </form>
 
       <ul className="divide-y divide-border/70 rounded-2xl border border-border/70">
         <InfoRow icon={<MapPin />} title={gps ? 'Using your current location' : gpsDenied ? 'Using the map location' : 'Finding your location'}
