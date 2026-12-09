@@ -1,3 +1,4 @@
+import os
 import time
 
 # Started before the heavy imports below, so /health can report how long they took.
@@ -135,6 +136,8 @@ def health():
         "startup_seconds": startup.as_dict(),
         "startup_total_seconds": round(startup.total(), 2),
         "boot_seconds": BOOT_AGES,
+        # Set by the deploy workflow, so it can wait for the new code to answer.
+        "commit": os.getenv("DEPLOY_COMMIT", "").strip()[:12],
     })
 
 

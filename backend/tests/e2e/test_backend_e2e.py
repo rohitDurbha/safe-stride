@@ -238,6 +238,8 @@ def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, accou
     assert body["contact_notified"] is False
     assert body["contact_status"] == "alerts_off"
     assert client.get("/api/alerts").get_json() == {"email": False}
+    # The deploy waits for this to match the pushed commit. No DEPLOY_COMMIT here.
+    assert client.get("/api/health").get_json()["commit"] == ""
 
     user = db.users.find_one({"email": account["email"]})
     saved = db.incident_reports.find_one({"user_id": user["_id"]})
