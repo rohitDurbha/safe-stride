@@ -37,17 +37,40 @@ def alert_body(transcript, lat, lon):
     )
 
 
-def create_reports_blueprint(db, signer, classify, rescore, send_email, run_later=None):
+def contact_status(contact, alerts_on, emailed):
+    """Say plainly what happened to the reporter's emergency contact.
+
+    notified: the alert email went out. no_contact: the account has no
+    contact email. alerts_off: this server has no mail settings, so nothing
+    could be sent. failed: the mail server refused or could not be reached.
+    """
+    if emailed:
+        return "notified"
+    if not contact:
+        return "no_contact"
+    if not alerts_on:
+        return "alerts_off"
+    return "failed"
+
+
+def create_reports_blueprint(db, signer, classify, rescore, send_email, run_later=None,
+                             alerts_enabled=lambda: True):
     """Build the blueprint.
 
     rescore(lon, lat, incident_type) updates the street scores, and run_later
     runs it off the request thread (tests pass a function that runs it now).
+    alerts_enabled() says whether the server can send email at all, so the
+    app can warn people before they count on an alert that never leaves.
     """
     if run_later is None:
         def run_later(task):
             Thread(target=task, daemon=True).start()
 
     bp = Blueprint("reports", __name__)
+
+    @bp.route("/alerts", methods=["GET"])
+    def alerts():
+        return jsonify({"email": bool(alerts_enabled())})
 
     @bp.route("/report_audio", methods=["POST"])
     def report_audio():
@@ -81,12 +104,15 @@ def create_reports_blueprint(db, signer, classify, rescore, send_email, run_late
         run_later(update_scores)
 
         contact = (user.get("emergency_contact") or {}).get("email")
-        emailed = bool(send_email(contact, "Emergency Report", alert_body(transcript, lat, lon)))
+        alerts_on = bool(alerts_enabled())
+        emailed = bool(contact and alerts_on
+                       and send_email(contact, "Emergency Report", alert_body(transcript, lat, lon)))
 
         return jsonify({
             "incident_type": incident_type,
             "location": {"lat": lat, "lon": lon},
             "contact_notified": emailed,
+            "contact_status": contact_status(contact, alerts_on, emailed),
             "status": "Report received and processing in background",
         })
 

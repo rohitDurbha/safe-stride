@@ -167,3 +167,15 @@ def test_no_split_when_the_route_hit_a_warm_instance_or_boot_ages_are_missing():
               "boot_seconds": {"machine up": 1.5, "process up": 0.9}}
     assert live_check.cold_start_split(health, 0.3) is None
     assert live_check.cold_start_split({**health, "uptime_seconds": 0.1, "boot_seconds": {}}, 5.0) is None
+
+
+def test_alert_setting_must_be_a_boolean_and_says_when_alerts_are_off(capsys):
+    check = next(c for c in live_check.CHECKS if c.path == "/api/alerts")
+    assert live_check.evaluate(check, live_check.Response(200, b'{"email": false}')) is None
+    assert live_check.evaluate(check, live_check.Response(200, b'{"email": true}')) is None
+    assert live_check.evaluate(check, live_check.Response(200, b'{}'))
+    assert live_check.evaluate(check, live_check.Response(404, b'')).startswith("answered 404")
+
+    live_check.run("", [check], fetcher=lambda base, c: live_check.Response(200, b'{"email": false}'))
+    out = capsys.readouterr().out
+    assert "email alerts are OFF" in out and "SMTP_USER" in out

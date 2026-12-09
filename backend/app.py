@@ -15,7 +15,10 @@ with startup.phase("import Flask and pymongo"):
     from flask import Flask, request, jsonify
     from flask_pymongo import PyMongo
 
-    from config import check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key
+    from config import (
+        check_required_settings, get_cors_origins, get_jwt_expiration, get_mongo_uri, get_secret_key,
+        get_smtp_settings,
+    )
     from prefetch import Prefetch
 
 # Stop right away when a required setting is missing, before anything slow.
@@ -106,7 +109,10 @@ def classify_report(transcript):
     return classify_incident(transcript, budget=gemini_budget)
 
 
-app.register_blueprint(create_reports_blueprint(mongo.db, signer, classify_report, rescore_report, send_email))
+app.register_blueprint(create_reports_blueprint(
+    mongo.db, signer, classify_report, rescore_report, send_email,
+    alerts_enabled=lambda: get_smtp_settings().configured,
+))
 
 # Addresses are looked up through Nominatim, which is only imported the
 # first time a route arrives as text instead of coordinates.

@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, LogIn, MapPin, Mic, Square, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, LogIn, MailX, MapPin, Mic, Square, UserRound } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl, jsonHeaders, readToken } from '@/lib/api';
+import { contactStatus, emailAlertsOn, reportToast } from '@/lib/reportAlert';
 import { cn } from '@/lib/utils';
 import type { LatLon } from '@/lib/mapSetup';
 import type { StoredUser } from '@/lib/storedUser';
@@ -62,6 +63,17 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
   const [gpsDenied, setGpsDenied] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [signedIn] = useState(() => !!readToken());
+  // Whether the server can email emergency contacts at all (null until known).
+  const [alertsOn, setAlertsOn] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/alerts'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (active) setAlertsOn(emailAlertsOn(data)); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!navigator.geolocation) return;
@@ -93,9 +105,13 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'The report could not be sent.');
       setPhase('sent');
+      const status = contactStatus(data);
+      if (status === 'alerts_off') setAlertsOn(false);
+      const message = reportToast(status);
       toast({
-        title: 'Report sent',
-        description: data.contact_notified ? 'Your emergency contact has been emailed.' : 'Thank you. It now counts toward nearby routes.',
+        variant: message.warn ? 'destructive' : 'default',
+        title: message.title,
+        description: message.description,
       });
     } catch (err) {
       setPhase('idle');
@@ -188,17 +204,21 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
         <InfoRow icon={<UserRound />} title={contact ? 'Emergency contact' : 'No emergency contact yet'}
           text={contact ?? 'Add one in your profile so reports can alert them.'}
           action={!contact ? <Link to="/profile" className="text-[13px] font-medium underline underline-offset-4">Add</Link> : undefined} />
+        {contact && alertsOn === false && (
+          <InfoRow icon={<MailX />} title="Email alerts are off"
+            text="Reports are saved, but your contact will not be emailed. Call them if you need help." wrap />
+        )}
       </ul>
     </div>
   );
 };
 
-const InfoRow = ({ icon, title, text, action }: { icon: React.ReactNode; title: string; text: string; action?: React.ReactNode }) => (
+const InfoRow = ({ icon, title, text, action, wrap }: { icon: React.ReactNode; title: string; text: string; action?: React.ReactNode; wrap?: boolean }) => (
   <li className="flex items-center gap-4 px-4 py-3">
     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-muted [&_svg]:h-[18px] [&_svg]:w-[18px]">{icon}</span>
     <span className="min-w-0 flex-1">
       <span className="block text-[14px] font-medium">{title}</span>
-      <span className="block truncate text-[13px] text-muted-foreground">{text}</span>
+      <span className={cn('block text-[13px] text-muted-foreground', !wrap && 'truncate')}>{text}</span>
     </span>
     {action}
   </li>

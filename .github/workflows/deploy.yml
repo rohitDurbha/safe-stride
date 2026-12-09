@@ -115,6 +115,9 @@ jobs:
               GEMINI_DAILY_REQUESTS GEMINI_MINUTE_REQUESTS GEMINI_DAILY_TOKENS; do
             if [ -n "${!name}" ]; then envs+=(--env "$name=${!name}"); fi
           done
+          if [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASSWORD" ]; then
+            echo "::warning::No SMTP_USER or SMTP_PASSWORD secret, so incident reports cannot email emergency contacts"
+          fi
           builds=(--build-env VITE_API_URL=/api)
           if [ -n "$CARTO_KEY" ]; then
             builds+=(--build-env "VITE_CARTO_API_KEY=$CARTO_KEY")

@@ -236,6 +236,8 @@ def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, accou
     assert body["incident_type"] == "ROBBERY"
     # SMTP is switched off, so the contact is not emailed.
     assert body["contact_notified"] is False
+    assert body["contact_status"] == "alerts_off"
+    assert client.get("/api/alerts").get_json() == {"email": False}
 
     user = db.users.find_one({"email": account["email"]})
     saved = db.incident_reports.find_one({"user_id": user["_id"]})

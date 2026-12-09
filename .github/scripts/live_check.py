@@ -88,6 +88,20 @@ def has_startup_timings(resp: Response) -> str | None:
     return None
 
 
+def has_alert_setting(resp: Response) -> str | None:
+    data = resp.json()
+    if not isinstance(data, dict) or not isinstance(data.get("email"), bool):
+        return "reply does not say whether email alerts are on"
+    return None
+
+
+def alert_lines(resp: Response, earlier: dict[str, Response] | None = None) -> list[str]:
+    if (resp.json() or {}).get("email"):
+        return ["email alerts are on, so reports email the reporter's emergency contact"]
+    return ["email alerts are OFF, so reports cannot reach emergency contacts "
+            "(set the SMTP_USER and SMTP_PASSWORD secrets)"]
+
+
 def startup_lines(resp: Response, earlier: dict[str, Response] | None = None) -> list[str]:
     """Show where this function instance spent its startup, slowest first.
 
@@ -148,6 +162,8 @@ CHECKS = [
     Check("backend startup timings", "GET", "/api/health", (200,), content=has_startup_timings,
           details=startup_lines),
     Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
+    Check("emergency contact alerts", "GET", "/api/alerts", (200,), content=has_alert_setting,
+          details=alert_lines),
     Check("login with an unknown email", "POST", "/api/login", (401,),
           body={"email": "nobody-live-check@example.invalid", "password": "wrong"}),
     Check("login with an empty body", "POST", "/api/login", (400, 401), body={}),

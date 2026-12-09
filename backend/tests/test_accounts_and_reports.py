@@ -41,15 +41,14 @@ class FakeCollection:
                 return
 
 
-@pytest.fixture
-def env():
+def make_env(alerts_on=True, delivers=True):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
     mail, rescored = [], []
     signer = TokenSigner(SECRET, 3600)
 
     def send_email(to, subject, body):
         mail.append((to, subject, body))
-        return bool(to)
+        return bool(to) and delivers
 
     app = Flask(__name__)
     app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email))
@@ -59,8 +58,14 @@ def env():
         rescore=lambda lon, lat, kind: rescored.append((lon, lat, kind)),
         send_email=send_email,
         run_later=lambda task: task(),
+        alerts_enabled=lambda: alerts_on,
     ))
     return SimpleNamespace(client=app.test_client(), db=db, mail=mail, rescored=rescored, signer=signer)
+
+
+@pytest.fixture
+def env():
+    return make_env()
 
 
 def sign_up(client, email="ana@example.com", password="pw-123456", contact_email="kim@example.com"):
@@ -187,6 +192,7 @@ def test_report_alerts_the_reporters_own_contact(env):
     body = res.get_json()
     assert body["incident_type"] == "ASSAULT"
     assert body["contact_notified"] is True
+    assert body["contact_status"] == "notified"
 
     assert [m[0] for m in env.mail] == ["kim@example.com"]
     assert env.rescored == [(-122.27, 37.8, "ASSAULT")]
@@ -215,3 +221,44 @@ def test_report_trims_long_transcripts(env):
     env.client.post("/report_audio", headers=auth(token),
                     json={"transcript": "a" * 5000, "lat": 37.8, "lon": -122.27})
     assert len(env.db.incident_reports.docs[0]["transcript"]) == 2000
+
+
+def report(env, token):
+    return env.client.post("/report_audio", headers=auth(token),
+                           json={"transcript": "a man followed me", "lat": 37.8, "lon": -122.27}).get_json()
+
+
+def test_alerts_route_says_whether_the_server_can_send_email():
+    assert make_env(alerts_on=True).client.get("/alerts").get_json() == {"email": True}
+    assert make_env(alerts_on=False).client.get("/alerts").get_json() == {"email": False}
+
+
+def test_report_says_alerts_are_off_instead_of_pretending_the_contact_was_told():
+    env = make_env(alerts_on=False)
+    token = sign_up(env.client).get_json()["token"]
+    env.mail.clear()
+    body = report(env, token)
+    assert body["contact_notified"] is False
+    assert body["contact_status"] == "alerts_off"
+    assert env.mail == []
+    # The report itself is still saved and scored.
+    assert len(env.db.incident_reports.docs) == 1
+    assert env.rescored
+
+
+def test_report_without_a_contact_says_so():
+    env = make_env()
+    token = sign_up(env.client).get_json()["token"]
+    env.db.users.docs[0]["emergency_contact"] = {}
+    env.mail.clear()
+    body = report(env, token)
+    assert body["contact_status"] == "no_contact"
+    assert env.mail == []
+
+
+def test_report_says_when_the_mail_server_refused():
+    env = make_env(delivers=False)
+    token = sign_up(env.client).get_json()["token"]
+    body = report(env, token)
+    assert body["contact_notified"] is False
+    assert body["contact_status"] == "failed"
