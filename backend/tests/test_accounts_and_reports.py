@@ -369,6 +369,21 @@ def test_ten_failed_logins_lock_that_email_for_the_window():
     assert env.client.post("/login", json=right).status_code == 200
 
 
+def test_a_shared_network_is_locked_only_after_thirty_failures_across_accounts():
+    env = limited_env()
+    for i in range(4):
+        sign_up(env.client, email=f"u{i}@example.com", contact_email=f"c{i}@example.com")
+    codes = [env.client.post("/login", json={"email": f"u{i % 4}@example.com", "password": "nope"}).status_code
+             for i in range(30)]
+    # Each account saw under ten failures, so only the network limit applies.
+    assert codes == [401] * 30
+    res = env.client.post("/login", json={"email": "u0@example.com", "password": "pw-123456"})
+    assert res.status_code == 429
+    other_network = env.client.post("/login", environ_base={"REMOTE_ADDR": "9.9.9.9"},
+                                    json={"email": "u0@example.com", "password": "pw-123456"})
+    assert other_network.status_code == 200
+
+
 def test_successful_logins_are_never_counted():
     env = limited_env()
     sign_up(env.client)

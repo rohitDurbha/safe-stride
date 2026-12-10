@@ -62,8 +62,15 @@ def signup_windows():
 
 
 def login_failure_windows():
+    """Failed logins for one email address."""
     return (Window(15 * 60, _setting("LOGIN_FAILURES_PER_15_MIN", 10)),
             Window(DAY, _setting("LOGIN_FAILURES_PER_DAY", 50)))
+
+
+def ip_login_failure_windows():
+    """Failed logins from one network address, which many people can share."""
+    return (Window(15 * 60, _setting("LOGIN_FAILURES_PER_IP_PER_15_MIN", 30)),
+            Window(DAY, _setting("LOGIN_FAILURES_PER_IP_PER_DAY", 200)))
 
 
 def client_ip(request):

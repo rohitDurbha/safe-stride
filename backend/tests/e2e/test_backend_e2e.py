@@ -301,6 +301,8 @@ def test_reports_and_failed_logins_are_limited_through_the_real_database(client,
     assert counter["count"] == 5
     assert counter["expires_at"] > datetime.now(timezone.utc).replace(tzinfo=None)
 
+    # Earlier tests failed logins from this same client address.
+    db.api_usage.delete_many({"_id": {"$regex": "^limit:login"}})
     try:
         for _ in range(10):
             wrong = client.post("/api/login", json={"email": account["email"], "password": "not it"})
