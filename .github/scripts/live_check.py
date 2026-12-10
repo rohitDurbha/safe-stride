@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -164,8 +165,10 @@ CHECKS = [
     Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
     Check("emergency contact alerts", "GET", "/api/alerts", (200,), content=has_alert_setting,
           details=alert_lines),
+    # A new address each run, because failed logins lock an address for a
+    # while and a fixed one could be locked by anyone to break this check.
     Check("login with an unknown email", "POST", "/api/login", (401,),
-          body={"email": "nobody-live-check@example.invalid", "password": "wrong"}),
+          body={"email": f"nobody-live-check-{uuid.uuid4().hex[:12]}@example.invalid", "password": "wrong"}),
     Check("login with an empty body", "POST", "/api/login", (400, 401), body={}),
     Check("signup with no fields", "POST", "/api/signup", (400,), body={}),
     Check("profile without a token", "GET", "/api/me", (401,)),

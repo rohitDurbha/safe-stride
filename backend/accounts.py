@@ -11,6 +11,9 @@ from bson.objectid import ObjectId
 from bson.errors import InvalidId
 from flask import Blueprint, jsonify, request
 
+from rate_limit import (NoLimits, address_key, client_ip, email_windows, login_failure_windows,
+                        signup_windows, too_many, wait_words)
+
 
 class TokenSigner:
     """Issue and check the HS256 login tokens the frontend sends back."""
@@ -91,7 +94,13 @@ def public_profile(user):
     }
 
 
-def create_accounts_blueprint(users, signer, send_email):
+def create_accounts_blueprint(users, signer, send_email, limiter=None):
+    """Build the blueprint.
+
+    limiter counts sign ups per address, failed logins and the emails sent
+    to each contact (see rate_limit.py). Without one nothing is limited.
+    """
+    limiter = limiter or NoLimits()
     bp = Blueprint("accounts", __name__)
 
     @bp.route("/signup", methods=["POST"])
@@ -106,6 +115,10 @@ def create_accounts_blueprint(users, signer, send_email):
             return jsonify({"error": "Email and password are required"}), 400
         if not valid_contact(contact):
             return jsonify({"error": "Emergency contact info required"}), 400
+        wait = limiter.take("signup-ip:" + client_ip(request), signup_windows())
+        if wait:
+            return too_many(f"Too many accounts were created from this network. Try again in {wait_words(wait)}.",
+                            wait)
         if users.find_one({"email": email}):
             return jsonify({"error": "User already exists"}), 409
 
@@ -125,7 +138,10 @@ def create_accounts_blueprint(users, signer, send_email):
             "Regards,\n"
             "Safe Stride Safety Team"
         )
-        send_email(contact["email"], "You are an emergency contact for a new Safe Stride user", body)
+        # Anyone can type any address here, so each address gets only a few
+        # emails from the app however many accounts name it.
+        if not limiter.take(address_key(contact["email"]), email_windows()):
+            send_email(contact["email"], "You are an emergency contact for a new Safe Stride user", body)
         return jsonify({"token": signer.issue(result.inserted_id)})
 
     @bp.route("/login", methods=["POST"])
@@ -136,8 +152,18 @@ def create_accounts_blueprint(users, signer, send_email):
         if not email or not isinstance(password, str) or not password:
             return jsonify({"error": "Email and password are required"}), 400
 
+        # Failed attempts are counted per account and per network, so
+        # nobody can keep guessing one password or sweep many accounts.
+        keys = ("login:" + email.lower(), "login-ip:" + client_ip(request))
+        waits = [w for w in (limiter.blocked(k, login_failure_windows()) for k in keys) if w]
+        if waits:
+            wait = max(waits)
+            return too_many(f"Too many failed sign ins. Try again in {wait_words(wait)}.", wait)
+
         user = users.find_one({"email": email})
         if not user or not check_password(password, user.get("password_hash")):
+            for key in keys:
+                limiter.add(key, login_failure_windows())
             return unauthorized("Invalid credentials")
         return jsonify({"token": signer.issue(user["_id"])})
 

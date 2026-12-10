@@ -41,7 +41,7 @@ class FakeCollection:
                 return
 
 
-def make_env(alerts_on=True, delivers=True):
+def make_env(alerts_on=True, delivers=True, limiter=None):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
     mail, rescored = [], []
     signer = TokenSigner(SECRET, 3600)
@@ -51,7 +51,7 @@ def make_env(alerts_on=True, delivers=True):
         return bool(to) and delivers
 
     app = Flask(__name__)
-    app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email))
+    app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email, limiter=limiter))
     app.register_blueprint(create_reports_blueprint(
         db, signer,
         classify=lambda text: "ASSAULT",
@@ -59,6 +59,7 @@ def make_env(alerts_on=True, delivers=True):
         send_email=send_email,
         run_later=lambda task: task(),
         alerts_enabled=lambda: alerts_on,
+        limiter=limiter,
     ))
     return SimpleNamespace(client=app.test_client(), db=db, mail=mail, rescored=rescored, signer=signer)
 
@@ -262,3 +263,114 @@ def test_report_says_when_the_mail_server_refused():
     body = report(env, token)
     assert body["contact_notified"] is False
     assert body["contact_status"] == "failed"
+
+
+# Limits on reports, alert emails, sign ups and failed logins. These use the
+# real RateLimiter on an in-memory MongoDB with a clock that stays in the
+# future, because mongomock expires TTL documents against the real clock.
+
+def limited_env(**kwargs):
+    import mongomock
+    from rate_limit import RateLimiter
+
+    clock = {"at": datetime(datetime.now(timezone.utc).year + 1, 12, 2, 10, 0, tzinfo=timezone.utc)}
+    limiter = RateLimiter(mongomock.MongoClient().db.api_usage, now=lambda: clock["at"])
+    env = make_env(limiter=limiter, **kwargs)
+    env.clock = clock
+    return env
+
+
+def file_report(env, token, text="Someone followed me"):
+    return env.client.post("/report_audio", headers=auth(token),
+                           json={"transcript": text, "lat": 37.8, "lon": -122.27})
+
+
+def test_an_account_can_file_five_reports_an_hour_then_gets_a_429():
+    env = limited_env()
+    token = sign_up(env.client).get_json()["token"]
+    assert [file_report(env, token).status_code for _ in range(5)] == [200] * 5
+
+    res = file_report(env, token)
+    assert res.status_code == 429
+    assert res.headers["Retry-After"] == "3600"
+    assert "call 911" in res.get_json()["error"]
+    # The refused report was not saved, classified or used to rescore streets.
+    assert len(env.db.incident_reports.docs) == 5
+    assert len(env.rescored) == 5
+
+    env.clock["at"] += timedelta(hours=1)
+    assert file_report(env, token).status_code == 200
+
+
+def test_report_limits_are_per_account():
+    env = limited_env()
+    ana = sign_up(env.client).get_json()["token"]
+    ben = sign_up(env.client, email="ben@example.com", contact_email="lee@example.com").get_json()["token"]
+    for _ in range(5):
+        file_report(env, ana)
+    assert file_report(env, ana).status_code == 429
+    assert file_report(env, ben).status_code == 200
+
+
+def test_one_address_gets_at_most_three_alerts_an_hour_from_any_number_of_accounts():
+    env = limited_env()
+    tokens = [sign_up(env.client, email=f"u{i}@example.com", contact_email="Target@Example.com").get_json()["token"]
+              for i in range(3)]
+    # Sign up notices count too, so the three accounts already used the hour.
+    assert [to for to, _, _ in env.mail] == ["Target@Example.com"] * 3
+
+    body = file_report(env, tokens[0]).get_json()
+    assert body["contact_status"] == "limited"
+    assert body["contact_notified"] is False
+    assert len(env.mail) == 3
+    # The report itself still counts toward routes.
+    assert len(env.db.incident_reports.docs) == 1
+
+    env.clock["at"] += timedelta(hours=1)
+    assert file_report(env, tokens[1]).get_json()["contact_status"] == "notified"
+    assert len(env.mail) == 4
+
+
+def test_sign_up_notices_stop_once_an_address_is_full_but_the_account_is_still_made():
+    env = limited_env()
+    for i in range(5):
+        assert sign_up(env.client, email=f"u{i}@example.com", contact_email="kim@example.com").status_code == 200
+    assert len(env.mail) == 3
+    assert len(env.db.users.docs) == 5
+
+
+def test_one_network_can_create_five_accounts_an_hour():
+    env = limited_env()
+    codes = [env.client.post("/signup", environ_base={"REMOTE_ADDR": "1.2.3.4"}, json={
+        "email": f"u{i}@example.com", "password": "pw-123456",
+        "emergency_contact": {"name": "Kim", "email": f"c{i}@example.com"},
+    }).status_code for i in range(6)]
+    assert codes == [200] * 5 + [429]
+    other = env.client.post("/signup", environ_base={"REMOTE_ADDR": "5.6.7.8"}, json={
+        "email": "x@example.com", "password": "pw-123456",
+        "emergency_contact": {"name": "Kim", "email": "cx@example.com"},
+    })
+    assert other.status_code == 200
+
+
+def test_ten_failed_logins_lock_that_email_for_the_window():
+    env = limited_env()
+    sign_up(env.client)
+    wrong = {"email": "ana@example.com", "password": "nope"}
+    assert [env.client.post("/login", json=wrong).status_code for _ in range(10)] == [401] * 10
+
+    # Even the right password waits, in any letter case, so guessing cannot continue.
+    right = {"email": "ana@example.com", "password": "pw-123456"}
+    res = env.client.post("/login", json={**right, "email": "ANA@example.com"})
+    assert res.status_code == 429
+    assert "Try again in" in res.get_json()["error"]
+
+    env.clock["at"] += timedelta(minutes=15)
+    assert env.client.post("/login", json=right).status_code == 200
+
+
+def test_successful_logins_are_never_counted():
+    env = limited_env()
+    sign_up(env.client)
+    right = {"email": "ana@example.com", "password": "pw-123456"}
+    assert all(env.client.post("/login", json=right).status_code == 200 for _ in range(15))

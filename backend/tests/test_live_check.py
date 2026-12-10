@@ -179,3 +179,11 @@ def test_alert_setting_must_be_a_boolean_and_says_when_alerts_are_off(capsys):
     live_check.run("", [check], fetcher=lambda base, c: live_check.Response(200, b'{"email": false}'))
     out = capsys.readouterr().out
     assert "email alerts are OFF" in out and "SMTP_USER" in out
+
+
+def test_the_failed_login_probe_uses_a_new_address_each_run():
+    """Failed logins lock an address, so a fixed one could be locked by anyone."""
+    probe = next(c for c in live_check.CHECKS if c.name == "login with an unknown email")
+    assert probe.body["email"].startswith("nobody-live-check-")
+    assert probe.body["email"].endswith("@example.invalid")
+    assert probe.body["email"] != "nobody-live-check@example.invalid"

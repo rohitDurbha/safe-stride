@@ -110,6 +110,9 @@ def client(mongo_uri, db, tmp_path_factory):
     for name in ("app", "api.index"):
         sys.modules.pop(name, None)
 
+    # Sign ups and failed logins in earlier local runs share this test
+    # client's address, so start every run with no limit counters.
+    db.api_usage.delete_many({"_id": {"$regex": "^limit:"}})
     index = importlib.import_module("api.index")
     index.app.config["TESTING"] = True
     yield index.app.test_client()
@@ -279,3 +282,31 @@ def test_the_gemini_budget_is_shared_through_the_real_database(db):
         assert any("expireAfterSeconds" in i for i in usage.index_information().values())
     finally:
         usage.drop()
+
+
+def test_reports_and_failed_logins_are_limited_through_the_real_database(client, db, account):
+    """The app's own limiter, on MongoDB, stops a sixth report in an hour."""
+    for i in range(5):
+        resp = client.post("/api/report_audio", headers=auth(account["token"]),
+                           json={"transcript": f"Report number {i}", "lat": 37.8065, "lon": -122.2685})
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+    resp = client.post("/api/report_audio", headers=auth(account["token"]),
+                       json={"transcript": "One too many", "lat": 37.8065, "lon": -122.2685})
+    assert resp.status_code == 429
+    assert int(resp.headers["Retry-After"]) > 0
+    user = db.users.find_one({"email": account["email"]})
+    assert db.incident_reports.count_documents({"user_id": user["_id"]}) == 5
+    counter = db.api_usage.find_one({"_id": {"$regex": f"^limit:reports:{user['_id']}:3600:"}})
+    # pymongo hands back naive UTC times.
+    assert counter["count"] == 5
+    assert counter["expires_at"] > datetime.now(timezone.utc).replace(tzinfo=None)
+
+    try:
+        for _ in range(10):
+            wrong = client.post("/api/login", json={"email": account["email"], "password": "not it"})
+            assert wrong.status_code == 401
+        locked = client.post("/api/login", json={"email": account["email"], "password": account["password"]})
+        assert locked.status_code == 429
+    finally:
+        # The failures also lock this client's address, which other tests share.
+        db.api_usage.delete_many({"_id": {"$regex": "^limit:login"}})

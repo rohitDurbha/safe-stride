@@ -23,7 +23,7 @@ describe("contactStatus", () => {
 describe("reportToast", () => {
   it("only says the contact was emailed when they were", () => {
     expect(reportToast("notified").description).toMatch(/emailed/);
-    for (const status of ["no_contact", "alerts_off", "failed"] as const) {
+    for (const status of ["no_contact", "alerts_off", "limited", "failed"] as const) {
       expect(reportToast(status).description).not.toMatch(/has been emailed/);
     }
   });
@@ -33,6 +33,16 @@ describe("reportToast", () => {
     expect(reportToast("alerts_off").description).toMatch(/switched off/);
     expect(reportToast("failed")).toMatchObject({ warn: true });
     expect(reportToast("no_contact").warn).toBe(false);
+  });
+});
+
+describe("limited alerts", () => {
+  it("reads the limited status and tells the reporter to call their contact", () => {
+    expect(contactStatus({ contact_status: "limited", contact_notified: false })).toBe("limited");
+    const toast = reportToast("limited");
+    expect(toast).toMatchObject({ warn: true, title: "Report saved, contact not alerted" });
+    expect(toast.description).toMatch(/already got several alerts/);
+    expect(toast.description).toMatch(/Call them/);
   });
 });
 

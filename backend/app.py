@@ -49,6 +49,7 @@ with startup.phase("import the rest"):
     from gemini_budget import GeminiBudget
     from mailer import send_email
     from report_classifier import classify_incident
+    from rate_limit import RateLimiter
     from reports import create_reports_blueprint
     from routing import SafetyRouter, crimes_from_records, is_night, local_now
     from street_graph import load_street_graph
@@ -93,7 +94,10 @@ HEATMAP_REPORTS = 100
 
 
 signer = TokenSigner(get_secret_key(), get_jwt_expiration())
-app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email))
+# One set of counters for every running copy of the function, so reports,
+# alert emails, sign ups and failed logins stay capped site wide.
+limiter = RateLimiter(mongo.db.api_usage)
+app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email, limiter=limiter))
 
 
 def rescore_report(lon, lat, incident_type):
@@ -113,6 +117,7 @@ def classify_report(transcript):
 app.register_blueprint(create_reports_blueprint(
     mongo.db, signer, classify_report, rescore_report, send_email,
     alerts_enabled=lambda: get_smtp_settings().configured,
+    limiter=limiter,
 ))
 
 # Addresses are looked up through Nominatim, which is only imported the

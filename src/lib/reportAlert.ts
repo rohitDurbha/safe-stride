@@ -5,9 +5,9 @@
  * the words the app shows. A safety app must never let someone believe their
  * contact was told when no email went out.
  */
-export type ContactStatus = "notified" | "no_contact" | "alerts_off" | "failed";
+export type ContactStatus = "notified" | "no_contact" | "alerts_off" | "limited" | "failed";
 
-const STATUSES: ContactStatus[] = ["notified", "no_contact", "alerts_off", "failed"];
+const STATUSES: ContactStatus[] = ["notified", "no_contact", "alerts_off", "limited", "failed"];
 
 /** Read the status from a report reply, including replies from older servers. */
 export function contactStatus(reply: unknown): ContactStatus {
@@ -40,6 +40,12 @@ export function reportToast(status: ContactStatus): ReportToast {
       return {
         title: "Report saved, contact not alerted",
         description: "Email alerts are switched off on this server, so call your emergency contact yourself if you need help.",
+        warn: true,
+      };
+    case "limited":
+      return {
+        title: "Report saved, contact not alerted",
+        description: "Your contact already got several alerts from SafeStride in the last hour, so no more email was sent. Call them yourself if you need help.",
         warn: true,
       };
     default:
