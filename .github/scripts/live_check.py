@@ -21,6 +21,10 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 ROUTE_QUERY = "start_lat=37.8044&start_lon=-122.2712&end_lat=37.8100&end_lon=-122.2620&period=day"
+# From San Francisco City Hall to downtown Oakland. The street graph only
+# covers Oakland, so the backend must refuse this instead of drawing a route
+# from the nearest Oakland street.
+OUTSIDE_ROUTE_QUERY = "start_lat=37.7793&start_lon=-122.4193&end_lat=37.8100&end_lon=-122.2620&period=day"
 
 
 @dataclass
@@ -49,6 +53,15 @@ class Check:
     # Extra lines printed under a passing check, such as startup timings.
     # Called with the reply and the replies to the checks before it, by name.
     details: Callable[[Response, dict[str, Response]], list[str]] | None = None
+
+
+def refuses_outside_start(resp: Response) -> str | None:
+    data = resp.json()
+    if not isinstance(data, dict) or data.get("outside_area") != "start":
+        return "reply does not name the start as outside Oakland"
+    if "Oakland" not in str(data.get("error", "")):
+        return "reply has no message for the map"
+    return None
 
 
 def has_app_shell(resp: Response) -> str | None:
@@ -163,6 +176,8 @@ CHECKS = [
     Check("backend startup timings", "GET", "/api/health", (200,), content=has_startup_timings,
           details=startup_lines),
     Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
+    Check("route that starts outside Oakland", "GET", f"/api/safe_path?{OUTSIDE_ROUTE_QUERY}", (422,),
+          content=refuses_outside_start),
     Check("emergency contact alerts", "GET", "/api/alerts", (200,), content=has_alert_setting,
           details=alert_lines),
     # A new address each run, because failed logins lock an address for a

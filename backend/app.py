@@ -44,14 +44,15 @@ with startup.phase("import the rest"):
 
     from accounts import TokenSigner, create_accounts_blueprint
     from crime_index import load_index as load_crime_index
-    from geocoding import EndpointError, LazyGeocoder, resolve_endpoints
+    from geocoding import LazyGeocoder
     from heatmap import crime_cells, heatmap_points
     from gemini_budget import GeminiBudget
     from mailer import send_email
     from report_classifier import classify_incident
     from rate_limit import RateLimiter
     from reports import create_reports_blueprint
-    from routing import SafetyRouter, crimes_from_records, is_night, local_now
+    from route_request import plan_route
+    from routing import SafetyRouter, crimes_from_records, local_now
     from street_graph import load_street_graph
 
 # === Street graph and safety scores ===
@@ -148,31 +149,8 @@ def health():
 
 @app.route("/safe_path", methods=["GET"])
 def get_route():
-    try:
-        (start_lat, start_lon), (end_lat, end_lon) = resolve_endpoints(request.args, geolocator)
-    except EndpointError as e:
-        return jsonify({"error": str(e)}), e.status
-    except Exception as e:
-        return jsonify({"error": f"Geocoding error: {str(e)}"}), 502
-
-    try:
-        orig = streets.nearest_node(start_lon, start_lat)
-        dest = streets.nearest_node(end_lon, end_lat)
-
-        # Night routes weigh night-time crimes more and avoid unlit
-        # streets. The client can force a period with ?period=day|night.
-        period = (request.args.get("period") or "").strip().lower()
-        night = is_night(local_now().hour) if period not in ("day", "night") else period == "night"
-
-        result = router.route(orig, dest, night=night)
-        return jsonify({
-            "route": result.coords,
-            "start": [start_lat, start_lon],
-            "end": [end_lat, end_lon],
-            "summary": result.summary(),
-        })
-    except Exception as e:
-        return jsonify({"error": f"Error finding path: {str(e)}"}), 500
+    body, status = plan_route(request.args, geolocator, streets, router, local_now().hour)
+    return jsonify(body), status
 
 
 @app.route("/heatmap_data", methods=["GET"])

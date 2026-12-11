@@ -187,3 +187,14 @@ def test_the_failed_login_probe_uses_a_new_address_each_run():
     assert probe.body["email"].startswith("nobody-live-check-")
     assert probe.body["email"].endswith("@example.invalid")
     assert probe.body["email"] != "nobody-live-check@example.invalid"
+
+
+def test_a_route_from_outside_oakland_must_be_refused_with_a_message():
+    check = check_named("route that starts outside Oakland")
+    assert check.expect == (422,)
+    good = Response(422, json.dumps({"error": "The starting point is 13.5 km from the nearest Oakland street.",
+                                      "outside_area": "start"}).encode())
+    assert live_check.evaluate(check, good) is None
+    assert live_check.evaluate(check, Response(422, b'{"error": "x"}')) == "reply does not name the start as outside Oakland"
+    assert live_check.evaluate(check, Response(422, b'{"outside_area": "start"}')) == "reply has no message for the map"
+    assert live_check.evaluate(check, Response(200, b'{"route": [[1, 2], [3, 4]]}')) is not None

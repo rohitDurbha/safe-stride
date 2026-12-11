@@ -143,6 +143,8 @@ The routing code lives in `backend/routing.py`. Each crime in the dataset, and e
 
 The cost of walking a street is its length plus 300 m for each unit of risk, and at night streets that OpenStreetMap marks as unlit cost more. A route may be at most 1.5 times as long as the plain shortest path. If the safest route is longer than that, the safety weight is halved until the route fits, so you always get the safest route that is still a sensible walk. The `/safe_path` response includes a `summary` with the distance, the detour compared with the shortest path, and how much less crime the route passes. Add `period=day` or `period=night` to override the time of day. The start is the typed starting point (`source`, or `start_lat` and `start_lon` when a suggestion is picked), and your current location is used only when the starting point is left empty.
 
+Routes only cover Oakland, because that is where the street graph and the crime data are. Each end of a route must be within 500 m of an Oakland street (`MAX_ROUTE_SNAP_M`), and `/safe_path` answers 422 with an `outside_area` of `start` or `end` and a message such as "The starting point is 13.5 km from the nearest Oakland street" when it is not. It also answers 422 when both ends land on the same corner or no walking path joins them. The map shows that message, and when the browser reports a location outside Oakland it keeps the Oakland pin as the start and says why. Before this, a start in another city was quietly moved to the nearest Oakland street and the app drew a route nobody asked for.
+
 Reports are saved in MongoDB and replayed into the graph when the server starts, so they keep counting after a restart.
 
 ## How reports are classified

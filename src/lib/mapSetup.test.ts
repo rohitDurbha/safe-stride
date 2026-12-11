@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LOCATION,
   LOCATION_STORAGE_KEY,
+  inServiceArea,
   initialLocation,
   parseStoredLocation,
   routeQuery,
@@ -31,6 +32,20 @@ describe("initialLocation", () => {
     expect(initialLocation({ getItem: () => "garbage" })).toEqual(DEFAULT_LOCATION);
     expect(initialLocation(null)).toEqual(DEFAULT_LOCATION);
     expect(initialLocation({ getItem: () => { throw new Error("blocked"); } })).toEqual(DEFAULT_LOCATION);
+  });
+});
+
+describe("inServiceArea", () => {
+  it("accepts Oakland and refuses other cities", () => {
+    expect(inServiceArea(DEFAULT_LOCATION)).toBe(true);
+    expect(inServiceArea([37.7793, -122.4193])).toBe(false); // San Francisco
+    expect(inServiceArea([40.7128, -74.006])).toBe(false); // New York
+    expect(inServiceArea([37.95, -122.27])).toBe(false); // north of the box
+  });
+
+  it("ignores a saved location outside Oakland", () => {
+    const storage = { getItem: () => "[40.7128, -74.006]" };
+    expect(initialLocation(storage)).toEqual(DEFAULT_LOCATION);
   });
 });
 

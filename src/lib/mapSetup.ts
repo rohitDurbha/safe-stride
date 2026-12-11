@@ -4,6 +4,17 @@ export type LatLon = [number, number];
 export const DEFAULT_LOCATION: LatLon = [37.8044, -122.2711];
 export const LOCATION_STORAGE_KEY = "safeStride_userLocation";
 
+/**
+ * The box the street graph and crime data cover, the same one address
+ * suggestions are limited to. The backend refuses routes that start or end
+ * outside Oakland, so a location outside this box is never used as a start.
+ */
+export const SERVICE_AREA = { south: 37.7, north: 37.9, west: -122.35, east: -122.15 } as const;
+
+export function inServiceArea([lat, lon]: LatLon): boolean {
+  return lat >= SERVICE_AREA.south && lat <= SERVICE_AREA.north && lon >= SERVICE_AREA.west && lon <= SERVICE_AREA.east;
+}
+
 /** Read a saved [lat, lon] pair, or null when it is missing or malformed. */
 export function parseStoredLocation(raw: string | null): LatLon | null {
   if (!raw) return null;
@@ -24,10 +35,14 @@ export function parseStoredLocation(raw: string | null): LatLon | null {
   return null;
 }
 
-/** The saved location, or downtown Oakland when nothing usable is saved. */
+/**
+ * The saved location, or downtown Oakland when nothing usable is saved or
+ * the saved place is outside the area SafeStride covers.
+ */
 export function initialLocation(storage: Pick<Storage, "getItem"> | null = safeStorage()): LatLon {
   try {
-    return parseStoredLocation(storage?.getItem(LOCATION_STORAGE_KEY) ?? null) ?? DEFAULT_LOCATION;
+    const saved = parseStoredLocation(storage?.getItem(LOCATION_STORAGE_KEY) ?? null);
+    return saved && inServiceArea(saved) ? saved : DEFAULT_LOCATION;
   } catch {
     return DEFAULT_LOCATION;
   }

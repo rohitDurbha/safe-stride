@@ -104,11 +104,16 @@ class StreetPack:
 
     def nearest_node(self, lon, lat):
         """Return the graph node closest to a WGS84 point."""
+        return self.nearest_node_and_distance(lon, lat)[0]
+
+    def nearest_node_and_distance(self, lon, lat):
+        """Return (node id, metres) for the graph node closest to a WGS84 point."""
         from routing import to_metric_xy
 
         x, y = to_metric_xy([lon], [lat])
         d2 = (self.node_xy[:, 0] - x[0]) ** 2 + (self.node_xy[:, 1] - y[0]) ** 2
-        return self.node_ids[int(np.argmin(d2))].item()
+        i = int(np.argmin(d2))
+        return self.node_ids[i].item(), float(np.sqrt(d2[i]))
 
     @classmethod
     def from_graph(cls, graph, edge_keys, metric_geoms):

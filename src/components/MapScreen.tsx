@@ -5,7 +5,7 @@ import { Layers, LocateFixed, Minus, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl, readToken } from '@/lib/api';
-import { LatLon, initialLocation, routeQuery, saveLocation } from '@/lib/mapSetup';
+import { LatLon, inServiceArea, initialLocation, routeQuery, saveLocation } from '@/lib/mapSetup';
 import type { RouteSummary } from '@/lib/routeSummary';
 import { clearSession, displayName, fetchProfile, saveSession } from '@/lib/session';
 import { readStoredUser, type StoredUser } from '@/lib/storedUser';
@@ -167,6 +167,15 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
       (position) => {
         setIsLocating(false);
         const here: LatLon = [position.coords.latitude, position.coords.longitude];
+        if (!inServiceArea(here)) {
+          // The streets and crime data only cover Oakland, so a start from
+          // here would be refused. Keep the Oakland start instead.
+          toast({
+            title: 'You are outside Oakland',
+            description: 'SafeStride only covers Oakland. Type a starting point there, or routes will start from the pin on the map.',
+          });
+          return;
+        }
         saveLocation(here);
         setUserLocation(here);
         mapInstanceRef.current?.setView(here, Math.max(mapInstanceRef.current.getZoom(), 16), { animate: true });
