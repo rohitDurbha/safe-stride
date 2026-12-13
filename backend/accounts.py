@@ -3,6 +3,7 @@
 The routes live in a blueprint built from its collaborators, so tests can
 pass a fake users collection and mailer instead of MongoDB and SMTP.
 """
+import re
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -62,6 +63,51 @@ def valid_contact(contact):
     return isinstance(contact, dict) and text_field(contact, "name") and text_field(contact, "email")
 
 
+# One @, no spaces and a dot in the domain is enough to catch typos without
+# turning away real addresses. 254 characters is the most SMTP accepts.
+EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL_LENGTH = 254
+# Only new passwords need this length, so older accounts can still sign in.
+MIN_PASSWORD_LENGTH = 8
+
+INVALID_EMAIL = "Enter a valid email address."
+INVALID_CONTACT_EMAIL = "Enter a valid email address for your emergency contact."
+SHORT_PASSWORD = f"Use a password of at least {MIN_PASSWORD_LENGTH} characters."
+
+
+def normal_email(value):
+    """The address trimmed and in lowercase, the form every account is saved in."""
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def valid_email(email):
+    return len(email) <= MAX_EMAIL_LENGTH and EMAIL_PATTERN.fullmatch(email) is not None
+
+
+def find_by_email(users, email):
+    """The account for an email in any letter case.
+
+    Accounts made before emails were saved in lowercase keep the case they
+    were typed in, so those are found with an exact, case blind match.
+    """
+    return users.find_one({"email": email}) or users.find_one(
+        {"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+
+
+def bad_request(message):
+    return jsonify({"error": message}), 400
+
+
+def checked_contact(contact):
+    """(contact, None) with a trimmed name and lowercase email, or (None, error response)."""
+    if not valid_contact(contact):
+        return None, None
+    email = normal_email(contact["email"])
+    if not valid_email(email):
+        return None, bad_request(INVALID_CONTACT_EMAIL)
+    return {"name": text_field(contact, "name"), "email": email}, None
+
+
 def unauthorized(message):
     return jsonify({"error": message}), 401
 
@@ -106,23 +152,28 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
     @bp.route("/signup", methods=["POST"])
     def signup():
         data = json_body()
-        email = text_field(data, "email")
+        email = normal_email(data.get("email"))
         password = data.get("password")
         name = text_field(data, "name")
-        contact = data.get("emergency_contact")
 
         if not email or not isinstance(password, str) or not password:
             return jsonify({"error": "Email and password are required"}), 400
-        if not valid_contact(contact):
+        if not valid_email(email):
+            return bad_request(INVALID_EMAIL)
+        if len(password) < MIN_PASSWORD_LENGTH:
+            return bad_request(SHORT_PASSWORD)
+        contact, error = checked_contact(data.get("emergency_contact"))
+        if error:
+            return error
+        if not contact:
             return jsonify({"error": "Emergency contact info required"}), 400
         wait = limiter.take("signup-ip:" + client_ip(request), signup_windows())
         if wait:
             return too_many(f"Too many accounts were created from this network. Try again in {wait_words(wait)}.",
                             wait)
-        if users.find_one({"email": email}):
+        if find_by_email(users, email):
             return jsonify({"error": "User already exists"}), 409
 
-        contact = {"name": text_field(contact, "name"), "email": text_field(contact, "email")}
         result = users.insert_one({
             "email": email,
             "password_hash": hash_password(password),
@@ -147,7 +198,7 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
     @bp.route("/login", methods=["POST"])
     def login():
         data = json_body()
-        email = text_field(data, "email")
+        email = normal_email(data.get("email"))
         password = data.get("password")
         if not email or not isinstance(password, str) or not password:
             return jsonify({"error": "Email and password are required"}), 400
@@ -155,14 +206,14 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
         # Failed attempts are counted per account and per network, so
         # nobody can keep guessing one password or sweep many accounts. A
         # network gets more room, since a campus or office shares one address.
-        keys = (("login:" + email.lower(), login_failure_windows()),
+        keys = (("login:" + email, login_failure_windows()),
                 ("login-ip:" + client_ip(request), ip_login_failure_windows()))
         waits = [w for w in (limiter.blocked(k, windows) for k, windows in keys) if w]
         if waits:
             wait = max(waits)
             return too_many(f"Too many failed sign ins. Try again in {wait_words(wait)}.", wait)
 
-        user = users.find_one({"email": email})
+        user = find_by_email(users, email)
         if not user or not check_password(password, user.get("password_hash")):
             for key, windows in keys:
                 limiter.add(key, windows)
@@ -183,21 +234,22 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
             return error
 
         data = json_body()
-        email = text_field(data, "email")
-        contact = data.get("emergency_contact")
-        if not email or not valid_contact(contact):
+        email = normal_email(data.get("email"))
+        contact, error = checked_contact(data.get("emergency_contact"))
+        if error:
+            return error
+        if not email or not contact:
             return jsonify({"error": "Missing required fields"}), 400
+        if not valid_email(email):
+            return bad_request(INVALID_EMAIL)
 
-        other = users.find_one({"email": email})
+        other = find_by_email(users, email)
         if other and other["_id"] != user["_id"]:
             return jsonify({"error": "Another account already uses that email"}), 409
 
         users.update_one(
             {"_id": user["_id"]},
-            {"$set": {
-                "email": email,
-                "emergency_contact": {"name": text_field(contact, "name"), "email": text_field(contact, "email")},
-            }},
+            {"$set": {"email": email, "emergency_contact": contact}},
         )
         return jsonify({"message": "Profile updated successfully"})
 

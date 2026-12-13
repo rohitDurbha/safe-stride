@@ -222,7 +222,7 @@ def test_sign_up_log_in_and_update_the_profile(client, db, account):
     wrong = client.post("/api/login", json={"email": account["email"], "password": "not it"})
     assert wrong.status_code == 401
     taken = client.post("/api/signup", json={
-        "email": account["email"], "password": "x",
+        "email": account["email"].upper(), "password": "another long password",
         "emergency_contact": {"name": "C", "email": "c@example.invalid"},
     })
     assert taken.status_code == 409

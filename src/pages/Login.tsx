@@ -4,7 +4,7 @@ import { AlertCircle, ArrowRight, Loader2, Navigation } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { registerUser, loginUser } from '@/api/auth';
-import { errorMessage } from '@/lib/errors';
+import { authErrorText, MIN_PASSWORD_LENGTH } from '@/lib/authErrors';
 import { cn } from '@/lib/utils';
 
 type Mode = 'signin' | 'signup';
@@ -37,17 +37,9 @@ const Login = () => {
       }
       navigate('/home');
     } catch (err) {
-      const message = errorMessage(err);
-      if (message === 'Failed to fetch') {
-        setError('Cannot reach SafeStride right now. Check your connection and try again.');
-      } else if (message.includes('already exists')) {
-        setError('That email already has an account. Sign in instead.');
-        setMode('signin');
-      } else if (mode === 'signin') {
-        setError('That email and password do not match an account.');
-      } else {
-        setError(message || 'Could not create your account. Please try again.');
-      }
+      const text = authErrorText(mode, err);
+      setError(text);
+      if (text.endsWith('Sign in instead.')) setMode('signin');
     } finally {
       setIsLoading(false);
     }
@@ -111,7 +103,14 @@ const Login = () => {
             </Field>
             <Field label="Password" htmlFor="password">
               <Input id="password" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required
+                minLength={mode === 'signup' ? MIN_PASSWORD_LENGTH : undefined}
+                aria-describedby={mode === 'signup' ? 'passwordHint' : undefined} />
+              {mode === 'signup' && (
+                <p id="passwordHint" className="px-1 text-[12px] text-muted-foreground">
+                  At least {MIN_PASSWORD_LENGTH} characters.
+                </p>
+              )}
             </Field>
 
             {mode === 'signup' && (

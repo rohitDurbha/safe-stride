@@ -64,6 +64,13 @@ def refuses_outside_start(resp: Response) -> str | None:
     return None
 
 
+def refuses_invalid_email(resp: Response) -> str | None:
+    data = resp.json()
+    if not isinstance(data, dict) or data.get("error") != "Enter a valid email address.":
+        return "reply does not say the email is invalid"
+    return None
+
+
 def has_app_shell(resp: Response) -> str | None:
     return None if b'<div id="root">' in resp.body else "page has no app root"
 
@@ -186,6 +193,11 @@ CHECKS = [
           body={"email": f"nobody-live-check-{uuid.uuid4().hex[:12]}@example.invalid", "password": "wrong"}),
     Check("login with an empty body", "POST", "/api/login", (400, 401), body={}),
     Check("signup with no fields", "POST", "/api/signup", (400,), body={}),
+    # Refused before anything is saved or counted, so this never makes an account.
+    Check("signup with an email that cannot receive mail", "POST", "/api/signup", (400,),
+          body={"email": "live-check-not-an-email", "password": "live check password",
+                "emergency_contact": {"name": "Nobody", "email": "nobody@example.invalid"}},
+          content=refuses_invalid_email),
     Check("profile without a token", "GET", "/api/me", (401,)),
     Check("profile with a malformed token", "GET", "/api/me", (401,),
           headers={"Authorization": "Bearer not-a-real-token"}),

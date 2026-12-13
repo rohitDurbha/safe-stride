@@ -3,6 +3,7 @@
 These run the real blueprints against small in-memory collections, so no
 MongoDB, SMTP server or street graph is needed.
 """
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -23,7 +24,12 @@ class FakeCollection:
 
     @staticmethod
     def _matches(doc, query):
-        return all(doc.get(k) == v for k, v in query.items())
+        def match(value, want):
+            if isinstance(want, dict) and "$regex" in want:
+                flags = re.IGNORECASE if "i" in want.get("$options", "") else 0
+                return isinstance(value, str) and re.search(want["$regex"], value, flags) is not None
+            return value == want
+        return all(match(doc.get(k), v) for k, v in query.items())
 
     def find_one(self, query):
         return next((dict(d) for d in self.docs if self._matches(d, query)), None)
@@ -120,9 +126,9 @@ def test_login_with_missing_fields_is_400(env, body):
 
 @pytest.mark.parametrize("body", [
     {},
-    {"email": "a@b.c", "password": "x"},
-    {"email": "a@b.c", "password": "x", "emergency_contact": {"name": "Kim"}},
-    {"email": "a@b.c", "emergency_contact": {"name": "Kim", "email": "k@b.c"}},
+    {"email": "a@b.co", "password": "long-enough"},
+    {"email": "a@b.co", "password": "long-enough", "emergency_contact": {"name": "Kim"}},
+    {"email": "a@b.co", "emergency_contact": {"name": "Kim", "email": "k@b.co"}},
 ])
 def test_signup_rejects_missing_fields(env, body):
     assert env.client.post("/signup", json=body).status_code == 400
@@ -132,6 +138,65 @@ def test_signup_rejects_missing_fields(env, body):
 def test_signup_twice_is_409(env):
     sign_up(env.client)
     assert sign_up(env.client).status_code == 409
+
+
+def test_emails_are_matched_in_any_letter_case(env):
+    # Phones often capitalize the first letter of an email field, so the
+    # same inbox must not end up with two accounts or a failed sign in.
+    assert sign_up(env.client, email="  Ana@Example.COM ").status_code == 200
+    assert env.db.users.docs[0]["email"] == "ana@example.com"
+    assert sign_up(env.client, email="ana@example.com").status_code == 409
+
+    for typed in ("ana@example.com", "ANA@EXAMPLE.COM", " Ana@example.com"):
+        res = env.client.post("/login", json={"email": typed, "password": "pw-123456"})
+        assert res.status_code == 200, typed
+
+
+def test_accounts_saved_before_emails_were_lowercased_can_still_sign_in(env):
+    sign_up(env.client)
+    env.db.users.docs[0]["email"] = "Ana.Lee@Example.com"
+    res = env.client.post("/login", json={"email": "ana.lee@example.com", "password": "pw-123456"})
+    assert res.status_code == 200
+    assert sign_up(env.client, email="ANA.LEE@example.com").status_code == 409
+    # The dot is matched literally, not as any character.
+    assert env.client.post("/login", json={"email": "anaxlee@example.com", "password": "pw-123456"}).status_code == 401
+
+
+@pytest.mark.parametrize("email", ["ana", "ana@", "@example.com", "ana@example", "ana smith@example.com",
+                                   "ana@@example.com", "a" * 250 + "@example.com"])
+def test_signup_rejects_an_email_that_cannot_receive_mail(env, email):
+    res = sign_up(env.client, email=email)
+    assert res.status_code == 400
+    assert res.get_json() == {"error": "Enter a valid email address."}
+    assert env.db.users.docs == [] and env.mail == []
+
+
+def test_signup_rejects_a_contact_email_that_cannot_receive_mail(env):
+    res = sign_up(env.client, contact_email="kim at example dot com")
+    assert res.status_code == 400
+    assert res.get_json() == {"error": "Enter a valid email address for your emergency contact."}
+    assert env.db.users.docs == [] and env.mail == []
+
+
+def test_signup_stores_the_contact_email_in_lowercase(env):
+    sign_up(env.client, contact_email=" Kim@Example.com")
+    assert env.db.users.docs[0]["emergency_contact"]["email"] == "kim@example.com"
+    assert env.mail[0][0] == "kim@example.com"
+
+
+def test_signup_needs_a_password_of_eight_characters(env):
+    res = sign_up(env.client, password="short12")
+    assert res.status_code == 400
+    assert res.get_json() == {"error": "Use a password of at least 8 characters."}
+    assert env.db.users.docs == []
+    assert sign_up(env.client, password="12345678").status_code == 200
+
+
+def test_existing_short_passwords_still_sign_in(env):
+    # Only new passwords have a minimum, so nobody is locked out of an old account.
+    sign_up(env.client)
+    env.db.users.docs[0]["password_hash"] = __import__("accounts").hash_password("abc")
+    assert env.client.post("/login", json={"email": "ana@example.com", "password": "abc"}).status_code == 200
 
 
 @pytest.mark.parametrize("headers", [
@@ -172,6 +237,33 @@ def test_update_profile_needs_a_token_and_blocks_taken_emails(env):
     assert res.status_code == 200
     stored = env.db.users.find_one({"email": "ana2@example.com"})
     assert stored["emergency_contact"] == contact
+
+
+def test_update_profile_matches_and_checks_emails_like_signup(env):
+    token = sign_up(env.client).get_json()["token"]
+    sign_up(env.client, email="other@example.com")
+    contact = {"name": "Lee", "email": "Lee@Example.com"}
+
+    res = env.client.put("/update_profile", headers=auth(token),
+                         json={"email": "Other@Example.com", "emergency_contact": contact})
+    assert res.status_code == 409
+
+    res = env.client.put("/update_profile", headers=auth(token),
+                         json={"email": "not-an-email", "emergency_contact": contact})
+    assert res.status_code == 400
+    assert res.get_json() == {"error": "Enter a valid email address."}
+
+    res = env.client.put("/update_profile", headers=auth(token),
+                         json={"email": "ana@example.com", "emergency_contact": {"name": "Lee", "email": "lee"}})
+    assert res.status_code == 400
+    assert res.get_json() == {"error": "Enter a valid email address for your emergency contact."}
+
+    # Keeping your own email in another letter case is not a conflict.
+    res = env.client.put("/update_profile", headers=auth(token),
+                         json={"email": "ANA@example.com", "emergency_contact": contact})
+    assert res.status_code == 200
+    stored = env.db.users.find_one({"email": "ana@example.com"})
+    assert stored["emergency_contact"] == {"name": "Lee", "email": "lee@example.com"}
 
 
 def test_report_needs_a_token(env):
@@ -317,7 +409,7 @@ def test_one_address_gets_at_most_three_alerts_an_hour_from_any_number_of_accoun
     tokens = [sign_up(env.client, email=f"u{i}@example.com", contact_email="Target@Example.com").get_json()["token"]
               for i in range(3)]
     # Sign up notices count too, so the three accounts already used the hour.
-    assert [to for to, _, _ in env.mail] == ["Target@Example.com"] * 3
+    assert [to for to, _, _ in env.mail] == ["target@example.com"] * 3
 
     body = file_report(env, tokens[0]).get_json()
     assert body["contact_status"] == "limited"

@@ -198,3 +198,17 @@ def test_a_route_from_outside_oakland_must_be_refused_with_a_message():
     assert live_check.evaluate(check, Response(422, b'{"error": "x"}')) == "reply does not name the start as outside Oakland"
     assert live_check.evaluate(check, Response(422, b'{"outside_area": "start"}')) == "reply has no message for the map"
     assert live_check.evaluate(check, Response(200, b'{"route": [[1, 2], [3, 4]]}')) is not None
+
+
+def test_signup_with_an_invalid_email_must_be_refused_by_the_email_check():
+    probe = next(c for c in live_check.CHECKS if c.name == "signup with an email that cannot receive mail")
+    assert probe.expect == (400,)
+    assert "@" not in probe.body["email"]
+    # Every other field is valid, so only the email check can refuse it.
+    assert len(probe.body["password"]) >= 8 and probe.body["emergency_contact"]["email"].endswith(".invalid")
+    good = Response(400, json.dumps({"error": "Enter a valid email address."}).encode())
+    assert live_check.evaluate(probe, good) is None
+    missing = Response(400, json.dumps({"error": "Email and password are required"}).encode())
+    assert live_check.evaluate(probe, missing) == "reply does not say the email is invalid"
+    # The old backend made the account, which must fail the check.
+    assert "answered 200" in live_check.evaluate(probe, Response(200, b'{"token": "x"}'))
