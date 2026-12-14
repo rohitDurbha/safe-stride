@@ -71,9 +71,15 @@ def get_secret_key(environ=None):
     return key
 
 
+# Thirty days. Someone who signed in last week must still be able to file a
+# report in a hurry, and /me hands out a fresh token on every visit, so only
+# a device left unused for a month has to sign in again.
+DEFAULT_JWT_EXPIRATION = 30 * 24 * 3600
+
+
 def get_jwt_expiration(environ=None):
     environ = os.environ if environ is None else environ
-    raw = environ.get("JWT_EXPIRATION", "").strip() or "3600"
+    raw = environ.get("JWT_EXPIRATION", "").strip() or str(DEFAULT_JWT_EXPIRATION)
     try:
         seconds = int(raw)
     except ValueError:

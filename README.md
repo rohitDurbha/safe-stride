@@ -57,7 +57,7 @@ The backend reads its settings from `backend/.env`, which git ignores so your cr
 | --- | --- | --- |
 | `MONGO_URI` | Yes | MongoDB Atlas connection string, including the database name |
 | `SECRET_KEY` | Yes | Long random string used to sign login tokens |
-| `JWT_EXPIRATION` | No | Login token lifetime in seconds, which defaults to 3600 |
+| `JWT_EXPIRATION` | No | Login token lifetime in seconds, which defaults to 2592000 (30 days). `/api/me` hands out a fresh token on every visit, so only a device left unused that long has to sign in again |
 | `GOOGLE_API_KEY` | No | Google AI Studio key for the incident classifier, and reports are classified with keyword rules when it is empty |
 | `GEMINI_MODEL` | No | Gemini model for the incident classifier, which defaults to the free tier `gemini-3.1-flash-lite` |
 | `GEMINI_DAILY_REQUESTS`, `GEMINI_MINUTE_REQUESTS`, `GEMINI_DAILY_TOKENS` | No | How much of the Gemini free tier the app may spend, which defaults to 200 requests a day, 10 a minute and 300,000 tokens a day |
@@ -170,3 +170,5 @@ The frontend uses Vite, React, TypeScript, Tailwind CSS, a few shadcn and Radix 
 ## Sign in
 
 SafeStride uses one login system, the Flask backend's email and password sign up with JWT tokens, so the frontend needs no Firebase or other third party keys. The account routes live in `backend/accounts.py`. Emails are saved trimmed and in lowercase and matched in any letter case, so a phone that capitalizes the first letter cannot split one inbox into two accounts or fail a sign in, and accounts saved before this still sign in with any case. Sign up and profile updates refuse an account or contact email without one @, no spaces and a dot in the domain, and a new password needs at least 8 characters (older passwords still work). The sign in page shows the server's own message for a lockout or a refused form, and only says the email and password do not match when the server answered 401. Incident reports (`/report_audio` in `backend/reports.py`) need a login token, and the alert email goes to the emergency contact saved on that account rather than to any address the browser sends. Each report reply carries a `contact_status` of `notified`, `no_contact`, `alerts_off`, `limited` or `failed`, and `/api/alerts` says whether the server can send email at all, so the report panel warns people before they count on an alert that cannot leave. The live check prints that setting after every deploy and every morning.
+
+A login token lasts 30 days, and `/api/me` sends back a fresh one every time the map or profile page opens or the tab comes back into view, so anyone who keeps using the app stays signed in. Only a 401 from the server signs someone out, never a failed or unreachable server. If a report is turned away because the sign in ran out, the panel keeps the text in session storage, asks them to sign in again and opens the report panel with that text once they are back.

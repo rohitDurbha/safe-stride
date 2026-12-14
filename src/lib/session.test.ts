@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TOKEN_STORAGE_KEY } from "./api";
 import { STORED_USER_KEY } from "./storedUser";
-import { clearSession, displayName, fetchProfile, initials, saveSession } from "./session";
+import { clearSession, displayName, fetchProfile, initials, renewSession, saveSession } from "./session";
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -66,5 +66,42 @@ describe("fetchProfile", () => {
   it("returns null for a rejected token", async () => {
     const fetcher = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
     expect(await fetchProfile("bad", fetcher)).toBeNull();
+  });
+});
+
+describe("renewSession", () => {
+  const profile = { id: "1", email: "a@b.c", name: "Ana", emergency_contact: { name: "Kim", email: "k@b.c" } };
+
+  it("saves the fresh token and account the server sends back", async () => {
+    const storage = memoryStorage();
+    const fetcher = (async () => new Response(JSON.stringify({ ...profile, token: "fresh" }))) as unknown as typeof fetch;
+    expect(await renewSession("old", fetcher, storage)).toEqual({
+      email: "a@b.c", name: "Ana", emergency_contact: { name: "Kim", email: "k@b.c" },
+    });
+    expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("fresh");
+    expect(JSON.parse(storage.data.get(STORED_USER_KEY)!).name).toBe("Ana");
+  });
+
+  it("keeps the old token when an older backend sends none", async () => {
+    const storage = memoryStorage();
+    const fetcher = (async () => new Response(JSON.stringify(profile))) as unknown as typeof fetch;
+    await renewSession("old", fetcher, storage);
+    expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("old");
+  });
+
+  it("signs out only when the server rejects the token", async () => {
+    const storage = memoryStorage();
+    saveSession("old", { email: "a@b.c" }, storage);
+    const rejected = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
+    expect(await renewSession("old", rejected, storage)).toBeNull();
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("keeps the session when the server is down", async () => {
+    const storage = memoryStorage();
+    saveSession("old", { email: "a@b.c" }, storage);
+    const down = (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch;
+    await expect(renewSession("old", down, storage)).rejects.toThrow();
+    expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("old");
   });
 });

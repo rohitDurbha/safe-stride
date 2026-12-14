@@ -7,7 +7,8 @@ import { toast } from '@/hooks/use-toast';
 import { apiUrl, readToken } from '@/lib/api';
 import { LatLon, inServiceArea, initialLocation, routeQuery, saveLocation } from '@/lib/mapSetup';
 import type { RouteSummary } from '@/lib/routeSummary';
-import { clearSession, displayName, fetchProfile, saveSession } from '@/lib/session';
+import { displayName, renewSession } from '@/lib/session';
+import { readReportDraft } from '@/lib/reportDraft';
 import { readStoredUser, type StoredUser } from '@/lib/storedUser';
 import { useColorScheme } from '@/lib/theme';
 import { CARTO_API_KEY, type MapStyle, minimalAvailable, readMapStyle, saveMapStyle } from '@/lib/tiles';
@@ -48,13 +49,16 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
   const [userLocation, setUserLocation] = useState<LatLon>(() => initialLocation());
   const [startCenter] = useState<LatLon>(userLocation);
   const [user, setUser] = useState<StoredUser | null>(() => readStoredUser());
+  // Set when the server turns the saved token away.
+  const [signedOut, setSignedOut] = useState(false);
   const [hour] = useState(() => new Date().getHours());
 
   const [directions, setDirections] = useState<DirectionsValue>(EMPTY_DIRECTIONS);
   const [editing, setEditing] = useState(false);
   const [route, setRoute] = useState<FoundRoute | null>(null);
   const [isRouting, setIsRouting] = useState(false);
-  const [panel, setPanel] = useState<'explore' | 'report'>('explore');
+  // A report kept after a sign in ran out opens again once they are back.
+  const [panel, setPanel] = useState<'explore' | 'report'>(() => (readReportDraft() ? 'report' : 'explore'));
   const [showHeatmap, setShowHeatmap] = useState(initialHeatmap);
   const [mapStyle, setMapStyle] = useState<MapStyle>(() => (minimalAvailable(CARTO_API_KEY) ? readMapStyle() : 'detailed'));
   const [sheetCollapsed, setSheetCollapsed] = useState(false);
@@ -125,27 +129,32 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
     return () => cancelAnimationFrame(frame);
   }, [map, route]);
 
-  // Refresh the account details, which also checks that the token still works.
+  // Refresh the account details and swap the token for a fresh one, on load
+  // and whenever the tab comes back into view, so a tab left open for hours
+  // can still send a report. Only a token the server rejects signs out.
   useEffect(() => {
-    const token = readToken();
-    if (!token) return;
     let active = true;
-    fetchProfile(token)
-      .then((profile) => {
-        if (!active) return;
-        if (profile) {
-          saveSession(token, profile);
+    const renew = () => {
+      const token = readToken();
+      if (!token) return;
+      renewSession(token)
+        .then((profile) => {
+          if (!active) return;
           setUser(profile);
-        } else {
-          clearSession();
-          setUser(null);
-        }
-      })
-      .catch(() => {
-        // Offline. Keep the cached account.
-      });
+          setSignedOut(profile === null);
+        })
+        .catch(() => {
+          // Offline or the server failed. Keep the cached account.
+        });
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') renew();
+    };
+    renew();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 
@@ -240,7 +249,8 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
     sheetBody = <RouteBody summary={route.summary} onEdit={() => setEditing(true)} onClear={clearRoute} />;
   } else if (panel === 'report') {
     sheetHeader = <ReportHeader onBack={() => setPanel('explore')} />;
-    sheetBody = <ReportBody user={user} fallbackLocation={userLocation} />;
+    sheetBody = <ReportBody user={user} fallbackLocation={userLocation} signedOut={signedOut}
+      onSignedOut={() => { setUser(null); setSignedOut(true); }} />;
   } else {
     sheetHeader = <ExploreHeader name={displayName(user).split(' ')[0]} hour={hour} />;
     sheetBody = (

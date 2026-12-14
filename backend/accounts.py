@@ -225,7 +225,9 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
         user, error = current_user(users, signer)
         if error:
             return error
-        return jsonify(public_profile(user))
+        # A fresh token on every visit keeps people who use the app signed
+        # in, so a report never fails because a session quietly ran out.
+        return jsonify({**public_profile(user), "token": signer.issue(user["_id"])})
 
     @bp.route("/update_profile", methods=["PUT"])
     def update_profile():

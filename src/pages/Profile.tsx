@@ -7,7 +7,8 @@ import { toast } from '@/hooks/use-toast';
 import { updateUserProfile } from '@/api/auth';
 import { readToken } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
-import { clearSession, displayName, initials } from '@/lib/session';
+import { ApiError } from '@/lib/authErrors';
+import { clearSession, displayName, initials, renewSession } from '@/lib/session';
 import { readStoredUser } from '@/lib/storedUser';
 
 const Profile = () => {
@@ -19,8 +20,33 @@ const Profile = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
+  // Check the sign in and load the saved account, so the form never shows
+  // details that are out of date or lets someone edit after it ran out.
   useEffect(() => {
-    if (!readToken()) navigate('/login', { replace: true });
+    const token = readToken();
+    if (!token) {
+      navigate('/login', { replace: true });
+      return;
+    }
+    let active = true;
+    renewSession(token)
+      .then((profile) => {
+        if (!active) return;
+        if (!profile) {
+          navigate('/login', { replace: true });
+          return;
+        }
+        setUser(profile);
+        setEmail(profile.email || '');
+        setContactName(profile.emergency_contact?.name || '');
+        setContactEmail(profile.emergency_contact?.email || '');
+      })
+      .catch(() => {
+        // Offline. Keep the cached account.
+      });
+    return () => {
+      active = false;
+    };
   }, [navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -33,6 +59,12 @@ const Profile = () => {
       setSaved(true);
       toast({ title: 'Profile saved', description: 'Reports will alert your emergency contact.' });
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        clearSession();
+        toast({ variant: 'destructive', title: 'Sign in again', description: 'Your sign in ran out, so the changes were not saved.' });
+        navigate('/login');
+        return;
+      }
       const message = errorMessage(error, 'Failed to update profile');
       toast({
         variant: 'destructive',

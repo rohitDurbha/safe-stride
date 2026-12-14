@@ -4,6 +4,8 @@ import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl, jsonHeaders, readToken } from '@/lib/api';
+import { clearReportDraft, readReportDraft, saveReportDraft } from '@/lib/reportDraft';
+import { clearSession } from '@/lib/session';
 import { MAX_REPORT_CHARS, cleanReportText, contactStatus, emailAlertsOn, reportToast } from '@/lib/reportAlert';
 import { cn } from '@/lib/utils';
 import type { LatLon } from '@/lib/mapSetup';
@@ -54,16 +56,23 @@ interface ReportBodyProps {
   user: StoredUser | null;
   /** Where the map is centred, used when the device will not share its position. */
   fallbackLocation: LatLon;
+  /** True once the map screen learns the server no longer accepts the token. */
+  signedOut?: boolean;
+  /** Called when the server turns the token away while sending a report. */
+  onSignedOut?: () => void;
 }
 
-export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
+export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSignedOut }: ReportBodyProps) => {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
-  const [typed, setTyped] = useState('');
+  const [typed, setTyped] = useState(() => readReportDraft());
   const [gps, setGps] = useState<LatLon | null>(null);
   const [gpsDenied, setGpsDenied] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const [signedIn] = useState(() => !!readToken());
+  const [hadToken] = useState(() => !!readToken());
+  // Set when the server turned the token away while sending a report.
+  const [expired, setExpired] = useState(false);
+  const signedIn = hadToken && !expired && !signedOut;
   // Whether the server can email emergency contacts at all (null until known).
   const [alertsOn, setAlertsOn] = useState<boolean | null>(null);
 
@@ -104,8 +113,25 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
         body: JSON.stringify({ transcript: text, lat: location[0], lon: location[1] }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        // The sign in ran out. Keep what they wrote so it is still here
+        // after they sign in again, instead of losing it.
+        clearSession();
+        saveReportDraft(text);
+        setTyped(text);
+        setExpired(true);
+        onSignedOut?.();
+        setPhase('idle');
+        toast({
+          variant: 'destructive',
+          title: 'Sign in again to send this',
+          description: 'Your sign in ran out. What you wrote is kept. If you are in danger, call 911.',
+        });
+        return false;
+      }
       if (!res.ok) throw new Error(data.error || 'The report could not be sent.');
       setPhase('sent');
+      clearReportDraft();
       const status = contactStatus(data);
       if (status === 'alerts_off') setAlertsOn(false);
       const message = reportToast(status);
@@ -165,7 +191,11 @@ export const ReportBody = ({ user, fallbackLocation }: ReportBodyProps) => {
   if (!signedIn) {
     return (
       <div className="space-y-4 py-2 text-center">
-        <p className="text-[14px] text-muted-foreground">Sign in so a report can alert your emergency contact.</p>
+        <p className="text-[14px] text-muted-foreground">
+          {typed
+            ? 'Your sign in ran out. Sign in again and your report will be here to send.'
+            : 'Sign in so a report can alert your emergency contact.'}
+        </p>
         <Button asChild size="lg" className="w-full">
           <Link to="/login"><LogIn /> Sign in</Link>
         </Button>

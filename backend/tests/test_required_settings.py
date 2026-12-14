@@ -33,9 +33,11 @@ def test_secret_key_is_trimmed():
     assert config.get_secret_key({"SECRET_KEY": "  abc123xyz  "}) == "abc123xyz"
 
 
-def test_jwt_expiration_defaults_to_one_hour():
-    assert config.get_jwt_expiration({}) == 3600
-    assert config.get_jwt_expiration({"JWT_EXPIRATION": ""}) == 3600
+def test_jwt_expiration_defaults_to_thirty_days():
+    # A safety app must still accept a report from someone who signed in
+    # days ago, so the default is long and /me renews it on every visit.
+    assert config.get_jwt_expiration({}) == 30 * 24 * 3600
+    assert config.get_jwt_expiration({"JWT_EXPIRATION": ""}) == 30 * 24 * 3600
 
 
 def test_jwt_expiration_reads_custom_value():

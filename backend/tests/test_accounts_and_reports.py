@@ -218,6 +218,31 @@ def test_me_rejects_expired_and_unknown_user_tokens(env):
     assert env.client.get("/me", headers=auth(not_an_id)).status_code == 401
 
 
+def test_me_renews_the_token(env):
+    old = env.signer.issue(sign_up_id(env), now=datetime.now(timezone.utc) - timedelta(minutes=50))
+    res = env.client.get("/me", headers=auth(old))
+    assert res.status_code == 200
+    fresh = res.get_json()["token"]
+    assert fresh != old
+    old_exp = jwt.decode(old, SECRET, algorithms=["HS256"])["exp"]
+    new_exp = jwt.decode(fresh, SECRET, algorithms=["HS256"])["exp"]
+    assert new_exp > old_exp
+    # The renewed token works on its own.
+    assert env.client.get("/me", headers=auth(fresh)).status_code == 200
+
+
+def test_me_does_not_renew_a_rejected_token(env):
+    expired = env.signer.issue(sign_up_id(env), now=datetime.now(timezone.utc) - timedelta(days=2))
+    res = env.client.get("/me", headers=auth(expired))
+    assert res.status_code == 401
+    assert "token" not in (res.get_json() or {})
+
+
+def sign_up_id(env):
+    sign_up(env.client)
+    return env.db.users.find_one({"email": "ana@example.com"})["_id"]
+
+
 def test_add_user_route_is_gone(env):
     assert env.client.post("/add_user", json={"email": "x"}).status_code == 404
 
