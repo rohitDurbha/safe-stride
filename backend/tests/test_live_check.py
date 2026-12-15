@@ -89,17 +89,21 @@ def test_health_needs_startup_timings_and_prints_them_slowest_first(capsys):
         "uptime_seconds": 0.4,
         "startup_seconds": {"import modules": 1.2, "read crimes and reports from MongoDB": 4.5},
         "startup_total_seconds": 5.7,
+        "reports": {"loaded": True, "counted": 4},
     }
     good = Response(200, json.dumps(body).encode())
     assert live_check.evaluate(check, good) is None
     assert live_check.evaluate(check, Response(200, b'{"status": "ok"}')) == "reply has no startup timings"
     assert live_check.evaluate(check, Response(200, b"[]")) == "reply has no ok status"
+    unread = {**body, "reports": {"loaded": False, "counted": 0}}
+    assert "could not read saved reports" in live_check.evaluate(check, Response(200, json.dumps(unread).encode()))
 
     live_check.run("https://example.test", [check], lambda base, c: good)
     out = capsys.readouterr().out.splitlines()
     assert out[1].strip() == "startup 5.7s, up 0.4s"
     assert out[2].strip() == "4.50s  read crimes and reports from MongoDB"
     assert out[3].strip() == "1.20s  import modules"
+    assert out[4].strip() == "routes count 4 saved reports"
 
 
 def test_health_comes_right_after_the_route_that_pays_for_the_cold_start():
@@ -121,6 +125,7 @@ def test_health_after_a_cold_route_splits_the_whole_wait(capsys):
         "startup_seconds": {"import Flask and pymongo": 1.0, "score streets": 0.4},
         "startup_total_seconds": 2.4,
         "boot_seconds": {"machine up": 1.5, "process up": 0.9},
+        "reports": {"loaded": True, "counted": 4},
     }
     replies = {
         "route": Response(200, json.dumps({"route": [[1, 2], [3, 4]]}).encode(), seconds=5.8),

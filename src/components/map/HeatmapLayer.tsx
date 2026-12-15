@@ -8,6 +8,8 @@ import { cssColor, type ColorScheme } from '@/lib/theme';
 interface HeatmapLayerProps {
   map: L.Map;
   scheme: ColorScheme;
+  /** Goes up when a report is sent, so the new point shows without a reload. */
+  reportsSent: number;
 }
 
 interface HeatmapPoint {
@@ -19,9 +21,9 @@ interface HeatmapPoint {
  * Incident hotspots as soft monochrome circles. The backend counts every
  * crime in the dataset per block sized cell, so darker and larger means more
  * crimes nearby. Recent community reports are drawn as single points. The
- * points are fetched once per map.
+ * points are fetched once per map and again after each report sent from here.
  */
-const HeatmapLayer = ({ map, scheme }: HeatmapLayerProps) => {
+const HeatmapLayer = ({ map, scheme, reportsSent }: HeatmapLayerProps) => {
   useEffect(() => {
     const group = L.layerGroup().addTo(map);
     const controller = new AbortController();
@@ -62,7 +64,7 @@ const HeatmapLayer = ({ map, scheme }: HeatmapLayerProps) => {
       controller.abort();
       group.remove();
     };
-  }, [map, scheme]);
+  }, [map, scheme, reportsSent]);
 
   return null;
 };

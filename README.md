@@ -18,6 +18,7 @@ SafeStride suggests safer walking routes around Oakland by weighting streets wit
 | `src/` | The React app, with the map screen in `src/components/MapScreen.tsx`, API calls in `src/api` and small tested helpers in `src/lib` |
 | `backend/app.py` | The Flask app, which loads the street graph, replays crimes and reports from MongoDB and serves `/safe_path` and `/heatmap_data` |
 | `backend/accounts.py`, `backend/reports.py` | Sign up, log in, profile and incident report routes |
+| `backend/report_feed.py` | Brings newly saved reports into the street scores of every running copy of the backend |
 | `backend/routing.py`, `backend/street_graph.py` | Street scoring, the safer route search and the packed Oakland walking graph |
 | `backend/report_classifier.py`, `backend/keyword_classifier.py` | Gemini classification of spoken reports with an offline keyword fallback |
 | `backend/seed_crimes.py` | Loads `backend/crime_rate.csv` into a local MongoDB for the end to end tests |
@@ -145,7 +146,7 @@ The cost of walking a street is its length plus 300 m for each unit of risk, and
 
 Routes only cover Oakland, because that is where the street graph and the crime data are. Each end of a route must be within 500 m of an Oakland street (`MAX_ROUTE_SNAP_M`), and `/safe_path` answers 422 with an `outside_area` of `start` or `end` and a message such as "The starting point is 13.5 km from the nearest Oakland street" when it is not. It also answers 422 when both ends land on the same corner or no walking path joins them. The map shows that message, and when the browser reports a location outside Oakland it keeps the Oakland pin as the start and says why. Before this, a start in another city was quietly moved to the nearest Oakland street and the app drew a route nobody asked for.
 
-Reports are saved in MongoDB and replayed into the graph when the server starts, so they keep counting after a restart.
+Reports are saved in MongoDB and replayed into the graph when the server starts, so they keep counting after a restart. Vercel can run several copies of the backend at once, each with its own street scores, so before a route is answered `backend/report_feed.py` reads the reports saved since the last look (at most every 5 seconds) and adds each one once. A report therefore counts toward everyone's routes within seconds, whichever copy received it. If MongoDB cannot be reached, routes and the crime hotspots keep working from memory, and the reports are picked up when it answers again. `/api/health` says whether the reports are loaded and how many count.
 
 ## How reports are classified
 

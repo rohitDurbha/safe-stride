@@ -49,7 +49,7 @@ class FakeCollection:
 
 def make_env(alerts_on=True, delivers=True, limiter=None):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
-    mail, rescored = [], []
+    mail, saved = [], []
     signer = TokenSigner(SECRET, 3600)
 
     def send_email(to, subject, body):
@@ -61,13 +61,13 @@ def make_env(alerts_on=True, delivers=True, limiter=None):
     app.register_blueprint(create_reports_blueprint(
         db, signer,
         classify=lambda text: "ASSAULT",
-        rescore=lambda lon, lat, kind: rescored.append((lon, lat, kind)),
+        # Called after the report is stored, so the next read can find it.
+        on_saved=lambda: saved.append(len(db.incident_reports.docs)),
         send_email=send_email,
-        run_later=lambda task: task(),
         alerts_enabled=lambda: alerts_on,
         limiter=limiter,
     ))
-    return SimpleNamespace(client=app.test_client(), db=db, mail=mail, rescored=rescored, signer=signer)
+    return SimpleNamespace(client=app.test_client(), db=db, mail=mail, saved=saved, signer=signer)
 
 
 @pytest.fixture
@@ -313,7 +313,7 @@ def test_report_alerts_the_reporters_own_contact(env):
     assert body["contact_status"] == "notified"
 
     assert [m[0] for m in env.mail] == ["kim@example.com"]
-    assert env.rescored == [(-122.27, 37.8, "ASSAULT")]
+    assert env.saved == [1]
     report = env.db.incident_reports.docs[0]
     assert report["location"] == {"lat": 37.8, "lon": -122.27}
     assert report["user_id"] == env.db.users.find_one({"email": "ana@example.com"})["_id"]
@@ -361,7 +361,7 @@ def test_report_says_alerts_are_off_instead_of_pretending_the_contact_was_told()
     assert env.mail == []
     # The report itself is still saved and scored.
     assert len(env.db.incident_reports.docs) == 1
-    assert env.rescored
+    assert env.saved == [1]
 
 
 def test_report_without_a_contact_says_so():
@@ -413,7 +413,7 @@ def test_an_account_can_file_five_reports_an_hour_then_gets_a_429():
     assert "call 911" in res.get_json()["error"]
     # The refused report was not saved, classified or used to rescore streets.
     assert len(env.db.incident_reports.docs) == 5
-    assert len(env.rescored) == 5
+    assert len(env.saved) == 5
 
     env.clock["at"] += timedelta(hours=1)
     assert file_report(env, token).status_code == 200

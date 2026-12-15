@@ -256,6 +256,48 @@ def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, accou
     )
 
 
+def night_exposure(client):
+    """Crime exposure of the shortest walk, which no report can reroute."""
+    resp = client.get("/api/safe_path?start_lat=37.8044&start_lon=-122.2712"
+                      "&end_lat=37.8100&end_lon=-122.2620&period=night")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    return resp.get_json()["summary"]["shortest_crime_exposure"]
+
+
+def robberies_at_every_corner(user_id):
+    """Reports on every street corner, as another running copy of the function would save them."""
+    return [
+        {"incident_type": "ROBBERY", "location": {"lat": float(lat), "lon": float(lon)},
+         "timestamp": datetime.now(timezone.utc), "user_id": user_id}
+        for lat in LATS for lon in LONS
+    ]
+
+
+def test_a_report_saved_by_another_copy_counts_toward_routes_once(client, db, account):
+    import time
+
+    from report_feed import REFRESH_SECONDS
+
+    user = db.users.find_one({"email": account["email"]})
+    before = night_exposure(client)
+    db.incident_reports.insert_many(robberies_at_every_corner(user["_id"]))
+    time.sleep(REFRESH_SECONDS + 0.5)
+    counted = night_exposure(client)
+    assert counted > before
+    time.sleep(REFRESH_SECONDS + 0.5)
+    assert night_exposure(client) == counted
+
+
+def test_a_report_filed_here_counts_in_the_very_next_route(client, account):
+    before = client.get("/api/health").get_json()["reports"]
+    assert before["loaded"] is True
+    resp = client.post("/api/report_audio", headers=auth(account["token"]),
+                       json={"transcript": "Someone robbed me with a knife", "lat": 37.8044, "lon": -122.2712})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    night_exposure(client)
+    assert client.get("/api/health").get_json()["reports"]["counted"] > before["counted"]
+
+
 def test_the_gemini_budget_is_shared_through_the_real_database(db):
     """Two copies of the budget, like two Vercel instances, share one allowance."""
     from datetime import timedelta

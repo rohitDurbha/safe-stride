@@ -60,9 +60,11 @@ interface ReportBodyProps {
   signedOut?: boolean;
   /** Called when the server turns the token away while sending a report. */
   onSignedOut?: () => void;
+  /** Called once the server has saved a report. */
+  onSent?: () => void;
 }
 
-export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSignedOut }: ReportBodyProps) => {
+export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSignedOut, onSent }: ReportBodyProps) => {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
   const [typed, setTyped] = useState(() => readReportDraft());
@@ -132,6 +134,7 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
       if (!res.ok) throw new Error(data.error || 'The report could not be sent.');
       setPhase('sent');
       clearReportDraft();
+      onSent?.();
       const status = contactStatus(data);
       if (status === 'alerts_off') setAlertsOn(false);
       const message = reportToast(status);

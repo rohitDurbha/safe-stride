@@ -5,7 +5,6 @@ contact stored on that user's account.
 """
 import math
 from datetime import datetime, timezone
-from threading import Thread
 
 from flask import Blueprint, jsonify
 
@@ -58,21 +57,18 @@ def contact_status(contact, alerts_on, emailed, limited=False):
     return "failed"
 
 
-def create_reports_blueprint(db, signer, classify, rescore, send_email, run_later=None,
+def create_reports_blueprint(db, signer, classify, send_email, on_saved=lambda: None,
                              alerts_enabled=lambda: True, limiter=None):
     """Build the blueprint.
 
-    rescore(lon, lat, incident_type) updates the street scores, and run_later
-    runs it off the request thread (tests pass a function that runs it now).
+    on_saved() runs once a report is in MongoDB, so this copy of the server
+    reads it before its next route (see report_feed.py).
     alerts_enabled() says whether the server can send email at all, so the
     app can warn people before they count on an alert that never leaves.
     limiter caps reports per account and alert emails per address (see
     rate_limit.py). Without one nothing is limited.
     """
     limiter = limiter or NoLimits()
-    if run_later is None:
-        def run_later(task):
-            Thread(target=task, daemon=True).start()
 
     bp = Blueprint("reports", __name__)
 
@@ -109,13 +105,7 @@ def create_reports_blueprint(db, signer, classify, rescore, send_email, run_late
             "user_id": user["_id"],
         })
 
-        def update_scores():
-            try:
-                rescore(lon, lat, incident_type)
-            except Exception as exc:
-                print("Error updating graph in background:", exc)
-
-        run_later(update_scores)
+        on_saved()
 
         contact = (user.get("emergency_contact") or {}).get("email")
         alerts_on = bool(alerts_enabled())
@@ -128,7 +118,7 @@ def create_reports_blueprint(db, signer, classify, rescore, send_email, run_late
             "location": {"lat": lat, "lon": lon},
             "contact_notified": emailed,
             "contact_status": contact_status(contact, alerts_on, emailed, limited),
-            "status": "Report received and processing in background",
+            "status": "Report saved",
         })
 
     return bp

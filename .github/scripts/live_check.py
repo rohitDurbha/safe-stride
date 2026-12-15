@@ -106,6 +106,9 @@ def has_startup_timings(resp: Response) -> str | None:
     phases = data.get("startup_seconds")
     if not isinstance(phases, dict) or not phases:
         return "reply has no startup timings"
+    # The route before this one reads the reports, so by now they must be in.
+    if (data.get("reports") or {}).get("loaded") is not True:
+        return "the backend could not read saved reports, so routes ignore them"
     return None
 
 
@@ -136,6 +139,7 @@ def startup_lines(resp: Response, earlier: dict[str, Response] | None = None) ->
     ranked = sorted(phases.items(), key=lambda item: item[1], reverse=True)
     lines = [f"startup {data.get('startup_total_seconds')}s, up {data.get('uptime_seconds')}s"]
     lines += [f"{seconds:6.2f}s  {name}" for name, seconds in ranked]
+    lines.append(f"routes count {(data.get('reports') or {}).get('counted')} saved reports")
     boot = data.get("boot_seconds") or {}
     if boot:
         lines.append(f"when app.py started the machine was up {boot.get('machine up')}s "

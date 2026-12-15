@@ -13,6 +13,7 @@ startup = Timer()
 startup.add("import timing", time.perf_counter() - _BOOT_STARTED)
 
 with startup.phase("import Flask and pymongo"):
+    import pymongo
     from flask import Flask, request, jsonify
     from flask_pymongo import PyMongo
 
@@ -21,6 +22,7 @@ with startup.phase("import Flask and pymongo"):
         get_smtp_settings,
     )
     from prefetch import Prefetch
+    from report_feed import REPORT_FIELDS, ReportFeed
 
 # Stop right away when a required setting is missing, before anything slow.
 check_required_settings()
@@ -32,7 +34,7 @@ mongo = PyMongo(app)
 # The first query waits for a fresh TLS connection to Atlas, so start reading
 # the saved reports now and let that wait overlap the imports and the street
 # graph below. The connection it opens is reused by later requests.
-REPORT_FIELDS = {"_id": 0, "incident_type": 1, "location": 1, "timestamp": 1}
+REPORTS_WAIT_SECONDS = float(os.getenv("REPORTS_WAIT_SECONDS", "").strip() or 8)
 reports_read = Prefetch(lambda: list(mongo.db.incident_reports.find({}, REPORT_FIELDS)), name="read-reports")
 
 with startup.phase("import numpy and shapely"):
@@ -75,14 +77,32 @@ crime_docs = []
 if crime_index is None:
     with startup.phase("read crimes from MongoDB"):
         crime_docs = list(mongo.db.crimes.find({}, {"_id": 0, "CRIMETYPE": 1, "Location": 1, "DATETIME": 1}))
-# Only the part of the report read that the work above did not cover.
+# Only the part of the report read that the work above did not cover. When it
+# fails, start without reports, because directions do not need MongoDB, and
+# let the report feed catch up once it answers again.
 with startup.phase("wait for reports from MongoDB"):
-    report_docs = reports_read.result(timeout=60)
+    try:
+        report_docs, reports_loaded = reports_read.result(timeout=REPORTS_WAIT_SECONDS), True
+    except Exception as exc:
+        print(f"Starting without saved reports: {type(exc).__name__}")
+        report_docs, reports_loaded = [], False
 with startup.phase("score streets"):
     scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
     if crime_index is not None:
         scored += router.add_crime_index(crime_index)
 print(f"Scored {scored} street segments from crime data")
+
+
+def score_reports(docs):
+    updated = router.add_records(*crimes_from_records([], docs))
+    print(f"Counted {len(docs)} new reports on {updated} street segments")
+
+
+# Every running copy of the function has its own scores, so each one reads the
+# reports the others saved before it answers a route.
+report_feed = ReportFeed(mongo.db.incident_reports, score_reports)
+if reports_loaded:
+    report_feed.prime(report_docs)
 
 # The heatmap counts the same crimes per grid cell once, so each request only
 # has to read the newest reports.
@@ -92,6 +112,7 @@ del crime_docs, report_docs, crime_index, reports_read
 print(f"Heatmap has {len(heatmap_cells)} crime cells")
 
 HEATMAP_REPORTS = 100
+HEATMAP_TIMEOUT_SECONDS = 5
 
 
 signer = TokenSigner(get_secret_key(), get_jwt_expiration())
@@ -99,11 +120,6 @@ signer = TokenSigner(get_secret_key(), get_jwt_expiration())
 # alert emails, sign ups and failed logins stay capped site wide.
 limiter = RateLimiter(mongo.db.api_usage)
 app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email, limiter=limiter))
-
-
-def rescore_report(lon, lat, incident_type):
-    updated = router.add_records([float(lon)], [float(lat)], [incident_type], [local_now()])
-    print(f"Graph updated, {updated} street segments rescored.")
 
 
 # Every running copy of the function shares one Gemini allowance through
@@ -116,7 +132,8 @@ def classify_report(transcript):
 
 
 app.register_blueprint(create_reports_blueprint(
-    mongo.db, signer, classify_report, rescore_report, send_email,
+    mongo.db, signer, classify_report, send_email,
+    on_saved=report_feed.expire,
     alerts_enabled=lambda: get_smtp_settings().configured,
     limiter=limiter,
 ))
@@ -142,6 +159,8 @@ def health():
         "startup_seconds": startup.as_dict(),
         "startup_total_seconds": round(startup.total(), 2),
         "boot_seconds": BOOT_AGES,
+        # Whether this copy has read the saved reports, and how many it counts.
+        "reports": report_feed.status(),
         # Set by the deploy workflow, so it can wait for the new code to answer.
         "commit": os.getenv("DEPLOY_COMMIT", "").strip()[:12],
     })
@@ -149,6 +168,7 @@ def health():
 
 @app.route("/safe_path", methods=["GET"])
 def get_route():
+    report_feed.refresh()
     body, status = plan_route(request.args, geolocator, streets, router, local_now().hour)
     return jsonify(body), status
 
@@ -156,9 +176,15 @@ def get_route():
 @app.route("/heatmap_data", methods=["GET"])
 def heatmap_data():
     # Newest reports first, so a fresh report always shows up on the map.
-    reports = mongo.db.incident_reports.find(
-        {}, {"_id": 0, "incident_type": 1, "location": 1}
-    ).sort("timestamp", -1).limit(HEATMAP_REPORTS)
+    try:
+        with pymongo.timeout(HEATMAP_TIMEOUT_SECONDS):
+            reports = list(mongo.db.incident_reports.find(
+                {}, {"_id": 0, "incident_type": 1, "location": 1}
+            ).sort("timestamp", -1).limit(HEATMAP_REPORTS))
+    except Exception as exc:
+        # The crime hotspots are in memory, so still show those.
+        print(f"Heatmap sent without reports: {type(exc).__name__}")
+        reports = []
     return jsonify(heatmap_points(heatmap_cells, reports))
 
 if __name__ == "__main__":

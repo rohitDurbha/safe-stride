@@ -59,6 +59,7 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
   const [isRouting, setIsRouting] = useState(false);
   // A report kept after a sign in ran out opens again once they are back.
   const [panel, setPanel] = useState<'explore' | 'report'>(() => (readReportDraft() ? 'report' : 'explore'));
+  const [reportsSent, setReportsSent] = useState(0);
   const [showHeatmap, setShowHeatmap] = useState(initialHeatmap);
   const [mapStyle, setMapStyle] = useState<MapStyle>(() => (minimalAvailable(CARTO_API_KEY) ? readMapStyle() : 'detailed'));
   const [sheetCollapsed, setSheetCollapsed] = useState(false);
@@ -250,6 +251,7 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
   } else if (panel === 'report') {
     sheetHeader = <ReportHeader onBack={() => setPanel('explore')} />;
     sheetBody = <ReportBody user={user} fallbackLocation={userLocation} signedOut={signedOut}
+      onSent={() => setReportsSent((n) => n + 1)}
       onSignedOut={() => { setUser(null); setSignedOut(true); }} />;
   } else {
     sheetHeader = <ExploreHeader name={displayName(user).split(' ')[0]} hour={hour} />;
@@ -282,7 +284,7 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
       <div ref={attachMap} id="map-container" className="absolute inset-0 z-0" aria-label="Map" />
 
       {map && <MapMarker position={userLocation} map={map} />}
-      {map && showHeatmap && <HeatmapLayer map={map} scheme={scheme} />}
+      {map && showHeatmap && <HeatmapLayer map={map} scheme={scheme} reportsSent={reportsSent} />}
 
       {/* Search on top and the panel below it. On phones these split to the top and bottom edges. */}
       <div className="contents md:pointer-events-none md:absolute md:bottom-4 md:left-4 md:top-4 md:z-[1000] md:flex md:w-[400px] md:flex-col md:gap-3">
