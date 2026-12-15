@@ -121,6 +121,8 @@ def client(mongo_uri, db, tmp_path_factory):
 
 @pytest.fixture
 def account(client, db):
+    # Every test signs up from the same address, and the app allows five an hour.
+    db.api_usage.delete_many({"_id": {"$regex": "^limit:signup"}})
     email = f"e2e-{uuid.uuid4().hex[:12]}@example.invalid"
     body = {
         "email": email,
