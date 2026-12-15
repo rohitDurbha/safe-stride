@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_REPORT_CHARS, cleanReportText, contactStatus, emailAlertsOn, reportToast } from "./reportAlert";
+import { MAX_REPORT_CHARS, cleanReportText, contactStatus, countsTowardRoutes, emailAlertsOn, reportToast } from "./reportAlert";
 
 describe("contactStatus", () => {
   it("reads the status the backend sends", () => {
@@ -60,5 +60,14 @@ describe("cleanReportText", () => {
     expect(cleanReportText("  a man followed me  ")).toBe("a man followed me");
     expect(cleanReportText("   \n ")).toBe("");
     expect(cleanReportText("a".repeat(5000))).toHaveLength(MAX_REPORT_CHARS);
+  });
+});
+
+describe("reports without a known place", () => {
+  it("does not claim they count toward routes", () => {
+    expect(countsTowardRoutes({ counts_toward_routes: false })).toBe(false);
+    expect(countsTowardRoutes({})).toBe(true);
+    expect(reportToast("no_contact", false).description).not.toContain("counts toward nearby routes");
+    expect(reportToast("no_contact").description).toContain("counts toward nearby routes");
   });
 });

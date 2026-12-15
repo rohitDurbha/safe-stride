@@ -47,7 +47,7 @@ class FakeCollection:
                 return
 
 
-def make_env(alerts_on=True, delivers=True, limiter=None):
+def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon: True):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
     mail, saved = [], []
     signer = TokenSigner(SECRET, 3600)
@@ -65,6 +65,7 @@ def make_env(alerts_on=True, delivers=True, limiter=None):
         on_saved=lambda: saved.append(len(db.incident_reports.docs)),
         send_email=send_email,
         alerts_enabled=lambda: alerts_on,
+        covers=covers,
         limiter=limiter,
     ))
     return SimpleNamespace(client=app.test_client(), db=db, mail=mail, saved=saved, signer=signer)
@@ -344,6 +345,42 @@ def test_report_trims_long_transcripts(env):
 def report(env, token):
     return env.client.post("/report_audio", headers=auth(token),
                            json={"transcript": "a man followed me", "lat": 37.8, "lon": -122.27}).get_json()
+
+
+def test_a_report_with_only_the_map_pin_never_passes_it_off_as_the_persons_location(env):
+    token = sign_up(env.client).get_json()["token"]
+    env.mail.clear()
+    res = env.client.post("/report_audio", headers=auth(token),
+                          json={"transcript": "a man followed me", "lat": 37.8044, "lon": -122.2711,
+                                "location_source": "map"})
+    assert res.status_code == 200
+    assert res.get_json()["counts_toward_routes"] is False
+    assert env.db.incident_reports.docs[0]["on_map"] is False
+    body = env.mail[0][2]
+    assert "we do not know where they are" in body and "call them" in body
+    assert "The location is" not in body
+
+
+def test_a_report_with_the_devices_position_sends_it_with_a_map_link(env):
+    token = sign_up(env.client).get_json()["token"]
+    env.mail.clear()
+    res = env.client.post("/report_audio", headers=auth(token),
+                          json={"transcript": "a man followed me", "lat": 37.8, "lon": -122.27,
+                                "location_source": "device"})
+    assert res.get_json()["counts_toward_routes"] is True
+    assert env.db.incident_reports.docs[0]["on_map"] is True
+    assert "The location is: 37.8, -122.27" in env.mail[0][2]
+    assert "https://www.google.com/maps?q=37.8,-122.27" in env.mail[0][2]
+
+
+def test_a_report_from_outside_oakland_is_sent_but_not_put_on_the_map():
+    env = make_env(covers=lambda lat, lon: False)
+    token = sign_up(env.client).get_json()["token"]
+    env.mail.clear()
+    body = report(env, token)
+    assert body["counts_toward_routes"] is False
+    assert body["contact_notified"] is True
+    assert "The location is: 37.8, -122.27" in env.mail[0][2]
 
 
 def test_alerts_route_says_whether_the_server_can_send_email():

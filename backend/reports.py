@@ -25,13 +25,25 @@ def coordinate(value, limit):
     return number if math.isfinite(number) and -limit <= number <= limit else None
 
 
-def alert_body(transcript, lat, lon):
+def place_lines(lat, lon, from_device):
+    """Where the reporter is, or plainly that the app does not know."""
+    link = f"https://www.google.com/maps?q={lat},{lon}"
+    if from_device:
+        return f"The location is: {lat}, {lon}\n{link}\n\n"
+    return (
+        "Their device did not share its location, so we do not know where they are. "
+        "Please call them to find out. "
+        f"Their map was showing {lat}, {lon}, which may be nowhere near them.\n\n"
+    )
+
+
+def alert_body(transcript, lat, lon, from_device=True):
     return (
         "Hello,\n\n"
         "This is an email to inform you about an emergency report submitted by someone who has you as an emergency contact. "
         "Please check your application for more information.\n\n"
-        f'The transcript of the audio shared is: "{transcript}"\n\n'
-        f"The location is: {lat}, {lon}\n\n"
+        f'They said: "{transcript}"\n\n'
+        + place_lines(lat, lon, from_device) +
         "Regards,\n"
         "Safe Stride Safety Team"
     )
@@ -58,11 +70,13 @@ def contact_status(contact, alerts_on, emailed, limited=False):
 
 
 def create_reports_blueprint(db, signer, classify, send_email, on_saved=lambda: None,
+                             covers=lambda lat, lon: True,
                              alerts_enabled=lambda: True, limiter=None):
     """Build the blueprint.
 
     on_saved() runs once a report is in MongoDB, so this copy of the server
     reads it before its next route (see report_feed.py).
+    covers(lat, lon) says whether the street graph reaches that place.
     alerts_enabled() says whether the server can send email at all, so the
     app can warn people before they count on an alert that never leaves.
     limiter caps reports per account and alert emails per address (see
@@ -96,11 +110,17 @@ def create_reports_blueprint(db, signer, classify, send_email, on_saved=lambda: 
                 f"You have sent the most reports allowed for now. Try again in {wait_words(wait)}. "
                 "If you are in danger, call 911.", wait)
 
+        # "map" means the device gave no position and lat and lon are only the
+        # pin the map was showing, usually the downtown default. Scoring those
+        # would mark the same corner as dangerous for every such report.
+        from_device = data.get("location_source") != "map"
+        on_map = from_device and bool(covers(lat, lon))
         incident_type = classify(transcript)
         db.incident_reports.insert_one({
             "transcript": transcript,
             "incident_type": incident_type,
             "location": {"lat": lat, "lon": lon},
+            "on_map": on_map,
             "timestamp": datetime.now(timezone.utc),
             "user_id": user["_id"],
         })
@@ -111,11 +131,12 @@ def create_reports_blueprint(db, signer, classify, send_email, on_saved=lambda: 
         alerts_on = bool(alerts_enabled())
         limited = bool(contact and alerts_on and limiter.take(address_key(contact), email_windows()))
         emailed = bool(contact and alerts_on and not limited
-                       and send_email(contact, "Emergency Report", alert_body(transcript, lat, lon)))
+                       and send_email(contact, "Emergency Report", alert_body(transcript, lat, lon, from_device)))
 
         return jsonify({
             "incident_type": incident_type,
             "location": {"lat": lat, "lon": lon},
+            "counts_toward_routes": on_map,
             "contact_notified": emailed,
             "contact_status": contact_status(contact, alerts_on, emailed, limited),
             "status": "Report saved",

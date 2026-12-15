@@ -6,7 +6,8 @@ import { toast } from '@/hooks/use-toast';
 import { apiUrl, jsonHeaders, readToken } from '@/lib/api';
 import { clearReportDraft, readReportDraft, saveReportDraft } from '@/lib/reportDraft';
 import { clearSession } from '@/lib/session';
-import { MAX_REPORT_CHARS, cleanReportText, contactStatus, emailAlertsOn, reportToast } from '@/lib/reportAlert';
+import { MAX_REPORT_CHARS, cleanReportText, contactStatus, countsTowardRoutes, emailAlertsOn, reportToast } from '@/lib/reportAlert';
+import { devicePosition, reportLocation } from '@/lib/reportLocation';
 import { cn } from '@/lib/utils';
 import type { LatLon } from '@/lib/mapSetup';
 import type { StoredUser } from '@/lib/storedUser';
@@ -54,7 +55,7 @@ export const ReportHeader = ({ onBack }: { onBack: () => void }) => (
 
 interface ReportBodyProps {
   user: StoredUser | null;
-  /** Where the map is centred, used when the device will not share its position. */
+  /** The map pin, sent and labelled as only that when the device will not share its position. */
   fallbackLocation: LatLon;
   /** True once the map screen learns the server no longer accepts the token. */
   signedOut?: boolean;
@@ -70,6 +71,7 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
   const [typed, setTyped] = useState(() => readReportDraft());
   const [gps, setGps] = useState<LatLon | null>(null);
   const [gpsDenied, setGpsDenied] = useState(false);
+  const positionRef = useRef<Promise<LatLon | null>>(Promise.resolve(null));
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [hadToken] = useState(() => !!readToken());
   // Set when the server turned the token away while sending a report.
@@ -88,20 +90,20 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
   }, []);
 
   useEffect(() => {
-    if (!navigator.geolocation) return;
     let active = true;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => { if (active) setGps([pos.coords.latitude, pos.coords.longitude]); },
-      () => { if (active) setGpsDenied(true); },
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    const position = devicePosition(navigator.geolocation);
+    positionRef.current = position;
+    position.then((coords) => {
+      if (!active) return;
+      if (coords) setGps(coords);
+      else setGpsDenied(true);
+    });
     return () => {
       active = false;
       recognitionRef.current?.stop();
     };
   }, []);
 
-  const location = gps ?? fallbackLocation;
   const contact = user?.emergency_contact?.email;
 
   const submit = async (text: string): Promise<boolean> => {
@@ -109,10 +111,11 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
     if (!token) return false;
     setPhase('sending');
     try {
+      const place = await reportLocation(positionRef.current, fallbackLocation);
       const res = await fetch(apiUrl('/report_audio'), {
         method: 'POST',
         headers: jsonHeaders(token),
-        body: JSON.stringify({ transcript: text, lat: location[0], lon: location[1] }),
+        body: JSON.stringify({ transcript: text, lat: place.coords[0], lon: place.coords[1], location_source: place.source }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
@@ -137,7 +140,7 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
       onSent?.();
       const status = contactStatus(data);
       if (status === 'alerts_off') setAlertsOn(false);
-      const message = reportToast(status);
+      const message = reportToast(status, countsTowardRoutes(data));
       toast({
         variant: message.warn ? 'destructive' : 'default',
         title: message.title,
@@ -262,8 +265,10 @@ export const ReportBody = ({ user, fallbackLocation, signedOut = false, onSigned
       </form>
 
       <ul className="divide-y divide-border/70 rounded-2xl border border-border/70">
-        <InfoRow icon={<MapPin />} title={gps ? 'Using your current location' : gpsDenied ? 'Using the map location' : 'Finding your location'}
-          text={`${location[0].toFixed(4)}, ${location[1].toFixed(4)}`} />
+        <InfoRow icon={<MapPin />} title={gps ? 'Using your current location' : gpsDenied ? 'Your location is not shared' : 'Finding your location'}
+          text={gps ? `${gps[0].toFixed(4)}, ${gps[1].toFixed(4)}`
+            : gpsDenied ? 'Say where you are in the report. Without a location it is saved but not put on the map.'
+              : 'Your report will wait a few seconds for it.'} wrap={!gps} />
         <InfoRow icon={<UserRound />} title={contact ? 'Emergency contact' : 'No emergency contact yet'}
           text={contact ?? 'Add one in your profile so reports can alert them.'}
           action={!contact ? <Link to="/profile" className="text-[13px] font-medium underline underline-offset-4">Add</Link> : undefined} />

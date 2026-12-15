@@ -98,6 +98,17 @@ def test_old_ids_are_forgotten_without_counting_their_reports_twice(reports):
     assert len(copy.feed._seen) == 1
 
 
+def test_reports_without_a_known_place_are_never_scored(reports):
+    reports.insert_one({"_id": make_id(NOW, 1), "on_map": False})
+    reports.insert_one({"_id": make_id(NOW, 2), "on_map": True})
+    reports.insert_one({"_id": make_id(NOW, 3)})  # saved before the field existed
+    first, primed = Copy(reports, primed=None), Copy(reports)
+    for copy in (first, primed):
+        copy.feed.expire()
+        copy.feed.refresh()
+        assert copy.counted == [make_id(NOW, 2), make_id(NOW, 3)]
+
+
 def test_only_the_fields_scoring_needs_are_read(reports):
     save(reports, NOW)
     seen = []

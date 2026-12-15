@@ -26,6 +26,10 @@ from bson import ObjectId
 # The fields scoring needs. What the person wrote is never read here.
 REPORT_FIELDS = {"_id": 1, "incident_type": 1, "location": 1, "timestamp": 1}
 
+# Reports without a known place in Oakland are saved but never drawn or scored.
+# Ones saved before the on_map field existed still count.
+ON_MAP = {"on_map": {"$ne": False}}
+
 REFRESH_SECONDS = 5.0
 # After a failed read, so an outage does not slow down every route.
 FAILURE_BACKOFF_SECONDS = 30.0
@@ -96,7 +100,7 @@ class ReportFeed:
 
     def _query(self):
         since = self._since()
-        return {} if since is None else {"_id": {"$gte": since}}
+        return dict(ON_MAP) if since is None else {**ON_MAP, "_id": {"$gte": since}}
 
     def _since(self):
         if not self.loaded or self._newest is None:

@@ -300,6 +300,22 @@ def test_a_report_filed_here_counts_in_the_very_next_route(client, account):
     assert client.get("/api/health").get_json()["reports"]["counted"] > before["counted"]
 
 
+def test_a_report_with_only_the_map_pin_stays_off_the_map(client, db, account):
+    before = client.get("/api/health").get_json()["reports"]["counted"]
+    for place in ({"lat": 37.8051, "lon": -122.2703, "location_source": "map"},
+                  {"lat": 37.7793, "lon": -122.4193, "location_source": "device"}):
+        resp = client.post("/api/report_audio", headers=auth(account["token"]),
+                           json={"transcript": "Someone robbed me", **place})
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["counts_toward_routes"] is False
+        drawn = [p["geometry"]["coordinates"] for p in client.get("/api/heatmap_data").get_json()]
+        assert [place["lon"], place["lat"]] not in drawn
+    user = db.users.find_one({"email": account["email"]})
+    assert db.incident_reports.count_documents({"user_id": user["_id"], "on_map": False}) == 2
+    night_exposure(client)
+    assert client.get("/api/health").get_json()["reports"]["counted"] == before
+
+
 def test_the_gemini_budget_is_shared_through_the_real_database(db):
     """Two copies of the budget, like two Vercel instances, share one allowance."""
     from datetime import timedelta

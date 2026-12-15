@@ -22,7 +22,7 @@ with startup.phase("import Flask and pymongo"):
         get_smtp_settings,
     )
     from prefetch import Prefetch
-    from report_feed import REPORT_FIELDS, ReportFeed
+    from report_feed import ON_MAP, REPORT_FIELDS, ReportFeed
 
 # Stop right away when a required setting is missing, before anything slow.
 check_required_settings()
@@ -35,7 +35,7 @@ mongo = PyMongo(app)
 # the saved reports now and let that wait overlap the imports and the street
 # graph below. The connection it opens is reused by later requests.
 REPORTS_WAIT_SECONDS = float(os.getenv("REPORTS_WAIT_SECONDS", "").strip() or 8)
-reports_read = Prefetch(lambda: list(mongo.db.incident_reports.find({}, REPORT_FIELDS)), name="read-reports")
+reports_read = Prefetch(lambda: list(mongo.db.incident_reports.find(ON_MAP, REPORT_FIELDS)), name="read-reports")
 
 with startup.phase("import numpy and shapely"):
     import numpy  # noqa: F401
@@ -53,7 +53,7 @@ with startup.phase("import the rest"):
     from report_classifier import classify_incident
     from rate_limit import RateLimiter
     from reports import create_reports_blueprint
-    from route_request import plan_route
+    from route_request import max_snap_m, plan_route
     from routing import SafetyRouter, crimes_from_records, local_now
     from street_graph import load_street_graph
 
@@ -134,6 +134,7 @@ def classify_report(transcript):
 app.register_blueprint(create_reports_blueprint(
     mongo.db, signer, classify_report, send_email,
     on_saved=report_feed.expire,
+    covers=lambda lat, lon: streets.nearest_node_and_distance(lon, lat)[1] <= max_snap_m(),
     alerts_enabled=lambda: get_smtp_settings().configured,
     limiter=limiter,
 ))
@@ -179,7 +180,7 @@ def heatmap_data():
     try:
         with pymongo.timeout(HEATMAP_TIMEOUT_SECONDS):
             reports = list(mongo.db.incident_reports.find(
-                {}, {"_id": 0, "incident_type": 1, "location": 1}
+                ON_MAP, {"_id": 0, "incident_type": 1, "location": 1}
             ).sort("timestamp", -1).limit(HEATMAP_REPORTS))
     except Exception as exc:
         # The crime hotspots are in memory, so still show those.

@@ -26,14 +26,22 @@ export interface ReportToast {
   warn: boolean;
 }
 
-export function reportToast(status: ContactStatus): ReportToast {
+/** Whether the server put the report on the map. Older servers always did. */
+export function countsTowardRoutes(reply: unknown): boolean {
+  return ((reply && typeof reply === "object" ? reply : {}) as { counts_toward_routes?: unknown }).counts_toward_routes !== false;
+}
+
+export function reportToast(status: ContactStatus, counts = true): ReportToast {
   switch (status) {
     case "notified":
       return { title: "Report sent", description: "Your emergency contact has been emailed.", warn: false };
     case "no_contact":
       return {
         title: "Report sent",
-        description: "It now counts toward nearby routes. Add an emergency contact in your profile so reports can alert them.",
+        description: (counts
+          ? "It now counts toward nearby routes."
+          : "It was saved without a spot on the map, because no location in Oakland came with it.")
+          + " Add an emergency contact in your profile so reports can alert them.",
         warn: false,
       };
     case "alerts_off":
