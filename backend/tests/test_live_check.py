@@ -205,20 +205,21 @@ def test_a_route_from_outside_oakland_must_be_refused_with_a_message():
     assert live_check.evaluate(check, Response(200, b'{"route": [[1, 2], [3, 4]]}')) is not None
 
 
-def test_both_new_cities_need_fresh_data():
+def test_every_city_needs_fresh_data():
     from datetime import date, timedelta
 
     check = next(c for c in live_check.CITY_CHECKS if c.path == "/api/cities")
 
-    def reply(sf_age, sj_age):
+    def reply(sf_age, sj_age, oakland_age=2):
         return Response(200, json.dumps([
             {"key": key, "name": key, "crimes": 5000, "first_day": "2026-01-01",
              "last_day": (date.today() - timedelta(days=age)).isoformat()}
-            for key, age in (("san-francisco", sf_age), ("san-jose", sj_age))]).encode())
+            for key, age in (("oakland", oakland_age), ("san-francisco", sf_age), ("san-jose", sj_age))]).encode())
 
     assert live_check.evaluate(check, reply(2, 2)) is None
     assert live_check.evaluate(check, reply(2, 30)) == "San Jose's newest crime is 30 days old, so its daily import is stuck"
-    assert live_check.evaluate(check, Response(200, b"[]")) == "San Francisco has no crime data"
+    assert live_check.evaluate(check, Response(200, b"[]")) == "Oakland has no crime data"
+    assert "Oakland's newest crime is 20 days old" in live_check.evaluate(check, reply(2, 2, 20))
 
 
 def test_every_new_city_has_a_route_and_a_heatmap_check():

@@ -10,8 +10,8 @@ on:
     paths-ignore:
       - "**.md"
   workflow_dispatch:
-  # San Francisco publishes its police reports by 10 AM Pacific and San Jose
-  # its calls every day, so a daily deploy keeps both cities current.
+  # Oakland and San Jose publish new police data every day and San Francisco
+  # by 10 AM Pacific, so a daily deploy keeps every city current.
   schedule:
     - cron: "23 20 * * *"
 
@@ -130,7 +130,7 @@ jobs:
             backend/cache/san_jose_addresses.json
           key: city-crimes-${{ github.run_id }}
           restore-keys: city-crimes-
-      - name: Download recent police data for San Francisco and San Jose
+      - name: Download recent police data for every city
         working-directory: backend
         run: python city_crimes.py
       - name: Save the police data
@@ -146,7 +146,7 @@ jobs:
       - name: Match crimes to streets
         working-directory: backend
         run: |
-          python crime_index.py
+          python crime_index.py oakland
           python crime_index.py san-francisco
           python crime_index.py san-jose
           ls -l cache

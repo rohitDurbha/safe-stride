@@ -135,9 +135,10 @@ Every session opens the live link first, adds anything broken here, and fixes th
   - [x] c. `backend/city_runtime.py` loads a city's streets and scores when someone first needs them, so Oakland starts as fast as before. Street files are saved in smaller number types so all three cities fit one function.
   - [x] d. The map has a city picker that moves the pin, the address search and the hotspots, and a line under the heatmap legend says where the data comes from and which days it covers.
   - [x] e. The deploy runs daily to refresh both cities, and the live check asks for a route and a heatmap in each and fails when their data stops moving.
-- [ ] 22. Keep the new cities' data going and bring Oakland's up to date.
+- [ ] 22. Keep every city's data going and bring Oakland's up to date.
   - [ ] a. In January 2027 add the link of San Jose's 2027 file to `SJ_CALLS` in `backend/city_crimes.py`. The deploy log warns until it is there.
-  - [ ] b. Oakland still uses January to April 2025. Check whether the city's 90 day crime feed can replace it through the same daily import.
+  - [x] b. Oakland used a fixed file from January to April 2025. The city's CrimeWatch feed of the last 90 days holds the same columns, so it now comes in through the same daily import, and the live check fails when it stops moving.
+  - [x] c. Stop scoring unexplained deaths as homicides. Oakland files them under HOMICIDE (187 of 212 such rows in the old file, 160 of 181 in the new feed), and each one gave its street the highest danger score. They are left out now, with recovered cars, warrants and paperwork, and a case with several offences counts once. `test_city_crimes.py` covers it.
 
 ## Needs Rohit
 

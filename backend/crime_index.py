@@ -153,14 +153,15 @@ def main(argv=None):
 
     argv = sys.argv[1:] if argv is None else argv
     city = city_named(argv[0]) if argv else None
-    # Without a city this is Oakland, whose files can be moved by settings.
+    # Without a city this is Oakland with the older crimes kept in the
+    # repository, which tests and a first local start use.
     graph_file = city.graph_file if city else Path(argv[0]) if argv else None
 
     def no_build():
         raise SystemExit("No packed street graph found, build it first with python street_graph.py")
 
     pack, _ = load_street_graph(graph_file, build=no_build, log=lambda _msg: None)
-    crimes = read_crimes(city.crimes_file) if city and city is not OAKLAND else read_crimes()
+    crimes = read_crimes(city.crimes_file) if city else read_crimes()
     index = build_index(pack, crimes)
     path = city.index_file if city else index_path()
     save_index(index, path)
