@@ -9,6 +9,7 @@ backend/.env.*
 backend/tests/
 backend/crime_rate.csv
 backend/cache/*_crimes.csv
+backend/cache/san_jose_addresses.json
 backend/__pycache__/
 backend/.pytest_cache/
 node_modules/

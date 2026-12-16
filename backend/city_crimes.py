@@ -25,10 +25,12 @@ import io
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from cities import SAN_FRANCISCO, SAN_JOSE, city_named
 from routing import local_now, severity
@@ -39,6 +41,7 @@ DAYS = 90
 # portal changed or sent part of the data, and the last good file is better.
 MIN_CRIMES = 1000
 MIN_PLACED_SHARE = 0.85
+ADDRESS_BOOK_DAYS = 30
 USER_AGENT = "SafeStride city data import (https://github.com/rohitDurbha/safe-stride)"
 
 SF_REPORTS = "https://data.sf.gov/resource/wg3w-h783.json"
@@ -112,10 +115,19 @@ SJ_CALL_TYPES = {
 SJ_CONFIRMED = {"R", "A", "B", "C"}
 
 
-def fetch(url, timeout=300):
+def fetch(url, timeout=120, waits=(5, 20, 60), sleep=time.sleep):
+    """Download a page, trying again when the server is slow or failing."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
-        return reply.read()
+    for wait in (*waits, None):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as reply:
+                return reply.read()
+        except OSError as exc:  # covers timeouts, refused connections and HTTP errors
+            refused = isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429
+            if wait is None or refused:
+                raise
+            print(f"{urllib.parse.urlsplit(url).hostname} failed ({exc}), trying again in {wait} s")
+            sleep(wait)
 
 
 def sf_type(row):
@@ -229,7 +241,32 @@ def layer_rows(layer, fields, geometry, get=fetch):
             return features
 
 
-def load_address_book(get=fetch):
+def load_address_book(get=fetch, path=None, today=None):
+    """San Jose's streets and corners, downloaded once a month.
+
+    They hardly change, and keeping them means the daily import does not
+    depend on the city's map server being up.
+    """
+    path = path or SAN_JOSE.crimes_file.with_name("san_jose_addresses.json")
+    today = today or local_now().date()
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = None
+    if saved is None or (today - date.fromisoformat(saved["saved"])).days >= ADDRESS_BOOK_DAYS:
+        try:
+            segments, corners = fetch_addresses(get)
+            saved = {"saved": today.isoformat(), "segments": segments, "corners": corners}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(saved), encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            if saved is None:
+                raise
+            print(f"::warning::Could not refresh San Jose's streets, keeping those from {saved['saved']}: {exc}")
+    return AddressBook(saved["segments"], saved["corners"])
+
+
+def fetch_addresses(get=fetch):
     segments = []
     for feature in layer_rows(SJ_RANGES_LAYER, "FULLNAME,FROMLEFT,TOLEFT,FROMRIGHT,TORIGHT,MUNILEFT,MUNIRIGHT", True, get):
         a = feature["attributes"]
@@ -239,7 +276,7 @@ def load_address_book(get=fetch):
                              "in_city": "SJ" in (a["MUNILEFT"], a["MUNIRIGHT"])})
     corners = [(f["attributes"]["INTNAME"], f["geometry"]["x"], f["geometry"]["y"])
                for f in layer_rows(SJ_CORNERS_LAYER, "INTNAME", True, get) if f.get("geometry")]
-    return AddressBook(segments, corners)
+    return segments, corners
 
 
 def fetch_sj(now, get=fetch):

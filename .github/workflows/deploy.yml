@@ -125,7 +125,9 @@ jobs:
       - name: Restore the last police data
         uses: actions/cache/restore@v4
         with:
-          path: backend/cache/*_crimes.csv
+          path: |
+            backend/cache/*_crimes.csv
+            backend/cache/san_jose_addresses.json
           key: city-crimes-${{ github.run_id }}
           restore-keys: city-crimes-
       - name: Download recent police data for San Francisco and San Jose
@@ -134,7 +136,9 @@ jobs:
       - name: Save the police data
         uses: actions/cache/save@v4
         with:
-          path: backend/cache/*_crimes.csv
+          path: |
+            backend/cache/*_crimes.csv
+            backend/cache/san_jose_addresses.json
           key: city-crimes-${{ github.run_id }}-${{ github.run_attempt }}
       # Matches every crime to its nearby streets once, so the function scores
       # streets from these files instead of reading all crimes from Atlas and

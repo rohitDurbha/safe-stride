@@ -186,3 +186,51 @@ def test_a_new_year_without_a_download_link_warns_instead_of_failing(monkeypatch
     assert len(crimes) == 1
     assert "2027 police calls need their download link" in capsys.readouterr().out
     assert SAN_JOSE.contains(37.34, -121.885)
+
+
+def test_san_joses_streets_are_kept_for_a_month_and_survive_an_outage(tmp_path, capsys):
+    path, asked, up = tmp_path / "addresses.json", [], [True]
+
+    def get(url):
+        asked.append(url)
+        if not up[0]:
+            raise TimeoutError("map server is down")
+        if "/69/" in url:
+            attributes = {"FULLNAME": "Story Rd", "FROMLEFT": 100, "TOLEFT": 198, "FROMRIGHT": None, "TORIGHT": None,
+                          "MUNILEFT": "SJ", "MUNIRIGHT": "CO"}
+            return json.dumps({"features": [{"attributes": attributes,
+                                             "geometry": {"paths": [[[-121.86, 37.34], [-121.85, 37.34]]]}}]}).encode()
+        return json.dumps({"features": [{"attributes": {"INTNAME": "Story Rd & Dunn Av"},
+                                         "geometry": {"x": -121.86, "y": 37.34}}]}).encode()
+
+    first = NOW.date()
+    for day in (first, first + timedelta(days=5)):
+        book = CC.load_address_book(get, path, day)
+        assert book.locate("[100]-[200] STORY RD")[0] == pytest.approx(-121.855, abs=0.001)
+        assert book.locate("DUNN AV & STORY RD") == (-121.86, 37.34)
+    assert len(asked) == 2  # both layers, once
+    up[0] = False
+    CC.load_address_book(get, path, first + timedelta(days=40))
+    assert "keeping those from 2026-12-15" in capsys.readouterr().out
+    with pytest.raises(TimeoutError):
+        CC.load_address_book(get, tmp_path / "none.json", first)
+
+
+def test_downloads_are_tried_again_but_a_wrong_address_is_not(monkeypatch):
+    import io
+    import urllib.error
+
+    answers, waits = [TimeoutError("slow"), urllib.error.HTTPError("u", 503, "busy", {}, None), io.BytesIO(b"ok")], []
+
+    def urlopen(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(CC.urllib.request, "urlopen", urlopen)
+    assert CC.fetch("https://example.test/x", sleep=waits.append) == b"ok"
+    assert waits == [5, 20]
+    answers[:] = [urllib.error.HTTPError("u", 404, "gone", {}, None)]
+    with pytest.raises(urllib.error.HTTPError):
+        CC.fetch("https://example.test/x", sleep=waits.append)
