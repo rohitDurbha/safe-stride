@@ -22,7 +22,7 @@ with startup.phase("import Flask and pymongo"):
         get_smtp_settings,
     )
     from prefetch import Prefetch
-    from report_feed import ON_MAP, REPORT_FIELDS, ReportFeed
+    from report_feed import ON_MAP, REPORT_FIELDS
 
 # Stop right away when a required setting is missing, before anything slow.
 check_required_settings()
@@ -45,6 +45,8 @@ with startup.phase("import the rest"):
     from flask_cors import CORS
 
     from accounts import TokenSigner, create_accounts_blueprint
+    from cities import CITIES, OAKLAND, city_named
+    from city_runtime import CityRuntime, CityRuntimes, read_heatmap
     from crime_index import load_index as load_crime_index
     from geocoding import LazyGeocoder
     from heatmap import crime_cells, heatmap_points
@@ -53,11 +55,13 @@ with startup.phase("import the rest"):
     from report_classifier import classify_incident
     from rate_limit import RateLimiter
     from reports import create_reports_blueprint
-    from route_request import max_snap_m, plan_route
+    from route_request import covered, plan_route
     from routing import SafetyRouter, crimes_from_records, local_now
     from street_graph import load_street_graph
 
 # === Street graph and safety scores ===
+# This is Oakland, which is ready as soon as the server is. The other cities
+# are loaded when someone first needs them (city_runtime.py).
 # Read the walking graph from the file baked into the image (or built on the
 # first local start) instead of downloading it from OpenStreetMap every time.
 with startup.phase("read packed street graph"):
@@ -93,16 +97,13 @@ with startup.phase("score streets"):
 print(f"Scored {scored} street segments from crime data")
 
 
-def score_reports(docs):
-    updated = router.add_records(*crimes_from_records([], docs))
-    print(f"Counted {len(docs)} new reports on {updated} street segments")
-
-
 # Every running copy of the function has its own scores, so each one reads the
 # reports the others saved before it answers a route.
-report_feed = ReportFeed(mongo.db.incident_reports, score_reports)
+oakland = CityRuntime(OAKLAND, streets, router, mongo.db.incident_reports)
 if reports_loaded:
-    report_feed.prime(report_docs)
+    oakland.feed.prime(report_docs)
+runtimes = CityRuntimes(mongo.db.incident_reports)
+runtimes.add(oakland)
 
 # The heatmap counts the same crimes per grid cell once, so each request only
 # has to read the newest reports.
@@ -133,8 +134,8 @@ def classify_report(transcript):
 
 app.register_blueprint(create_reports_blueprint(
     mongo.db, signer, classify_report, send_email,
-    on_saved=report_feed.expire,
-    covers=lambda lat, lon: streets.nearest_node_and_distance(lon, lat)[1] <= max_snap_m(),
+    on_saved=runtimes.expire_reports,
+    covers=lambda lat, lon: covered(lat, lon, runtimes.get),
     alerts_enabled=lambda: get_smtp_settings().configured,
     limiter=limiter,
 ))
@@ -161,7 +162,8 @@ def health():
         "startup_total_seconds": round(startup.total(), 2),
         "boot_seconds": BOOT_AGES,
         # Whether this copy has read the saved reports, and how many it counts.
-        "reports": report_feed.status(),
+        "reports": oakland.feed.status(),
+        "cities_loaded": runtimes.keys(),
         # Set by the deploy workflow, so it can wait for the new code to answer.
         "commit": os.getenv("DEPLOY_COMMIT", "").strip()[:12],
     })
@@ -169,24 +171,46 @@ def health():
 
 @app.route("/safe_path", methods=["GET"])
 def get_route():
-    report_feed.refresh()
-    body, status = plan_route(request.args, geolocator, streets, router, local_now().hour)
+    body, status = plan_route(request.args, geolocator, runtimes.get, local_now().hour)
     return jsonify(body), status
 
 
 @app.route("/heatmap_data", methods=["GET"])
 def heatmap_data():
+    city = city_named(request.args.get("city")) or OAKLAND
+    if city is OAKLAND:
+        cells = heatmap_cells
+    else:
+        saved = read_heatmap(city)
+        if saved is None:
+            return jsonify({"error": f"Crime data for {city.name} is not available right now."}), 503
+        cells = saved["cells"]
+    nearby = {**ON_MAP, "location.lat": {"$gte": city.south, "$lte": city.north},
+              "location.lon": {"$gte": city.west, "$lt": city.east}}
     # Newest reports first, so a fresh report always shows up on the map.
     try:
         with pymongo.timeout(HEATMAP_TIMEOUT_SECONDS):
             reports = list(mongo.db.incident_reports.find(
-                ON_MAP, {"_id": 0, "incident_type": 1, "location": 1}
+                nearby, {"_id": 0, "incident_type": 1, "location": 1}
             ).sort("timestamp", -1).limit(HEATMAP_REPORTS))
     except Exception as exc:
         # The crime hotspots are in memory, so still show those.
         print(f"Heatmap sent without reports: {type(exc).__name__}")
         reports = []
-    return jsonify(heatmap_points(heatmap_cells, reports))
+    return jsonify(heatmap_points(cells, reports))
+
+
+@app.route("/cities", methods=["GET"])
+def cities():
+    """The cities covered, with where their crime data comes from and how recent it is."""
+    reply = []
+    for city in CITIES:
+        saved = read_heatmap(city) or {}
+        reply.append({"key": city.key, "name": city.name, "source": city.source,
+                      "crimes": saved.get("crimes"), "first_day": saved.get("first_day"),
+                      "last_day": saved.get("last_day")})
+    return jsonify(reply)
+
 
 if __name__ == "__main__":
     app.run(debug=True)

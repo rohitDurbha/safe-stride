@@ -62,7 +62,7 @@ SAN_JOSE = City("san-jose", "San Jose", "San Jose, California, USA",
 
 CITIES = (OAKLAND, SAN_FRANCISCO, SAN_JOSE)
 BY_KEY = {city.key: city for city in CITIES}
-NAMES = "Oakland, San Francisco and San Jose"
+NAMES = "Oakland, San Francisco or San Jose"
 
 
 def city_at(lat, lon):

@@ -3,11 +3,13 @@ import L from 'leaflet';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl } from '@/lib/api';
 import { hotspotLabel, type HotspotProperties } from '@/lib/hotspots';
+import type { CityKey } from '@/lib/cities';
 import { cssColor, type ColorScheme } from '@/lib/theme';
 
 interface HeatmapLayerProps {
   map: L.Map;
   scheme: ColorScheme;
+  city: CityKey;
   /** Goes up when a report is sent, so the new point shows without a reload. */
   reportsSent: number;
 }
@@ -21,15 +23,15 @@ interface HeatmapPoint {
  * Incident hotspots as soft monochrome circles. The backend counts every
  * crime in the dataset per block sized cell, so darker and larger means more
  * crimes nearby. Recent community reports are drawn as single points. The
- * points are fetched once per map and again after each report sent from here.
+ * points are fetched once per city and again after each report sent from here.
  */
-const HeatmapLayer = ({ map, scheme, reportsSent }: HeatmapLayerProps) => {
+const HeatmapLayer = ({ map, scheme, city, reportsSent }: HeatmapLayerProps) => {
   useEffect(() => {
     const group = L.layerGroup().addTo(map);
     const controller = new AbortController();
     const ink = cssColor('--heat', scheme === 'dark' ? '#ffffff' : '#111111');
 
-    fetch(apiUrl('/heatmap_data'), { signal: controller.signal })
+    fetch(apiUrl(`/heatmap_data?city=${city}`), { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`heatmap_data returned HTTP ${res.status}`);
         return res.json();
@@ -64,7 +66,7 @@ const HeatmapLayer = ({ map, scheme, reportsSent }: HeatmapLayerProps) => {
       controller.abort();
       group.remove();
     };
-  }, [map, scheme, reportsSent]);
+  }, [map, scheme, city, reportsSent]);
 
   return null;
 };

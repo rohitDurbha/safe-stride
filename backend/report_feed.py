@@ -26,7 +26,7 @@ from bson import ObjectId
 # The fields scoring needs. What the person wrote is never read here.
 REPORT_FIELDS = {"_id": 1, "incident_type": 1, "location": 1, "timestamp": 1}
 
-# Reports without a known place in Oakland are saved but never drawn or scored.
+# Reports without a known place in a covered city are saved but never drawn or scored.
 # Ones saved before the on_map field existed still count.
 ON_MAP = {"on_map": {"$ne": False}}
 

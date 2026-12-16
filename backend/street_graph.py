@@ -26,7 +26,7 @@ import numpy as np
 GRAPH_PLACE = "Oakland, California, USA"
 NETWORK_TYPE = "walk"
 DEFAULT_GRAPH_PATH = Path(__file__).resolve().parent / "cache" / "oakland_walk.npz"
-PACK_VERSION = 2
+PACK_VERSION = 3
 
 # The arrays a pack file holds, in the order StreetPack takes them.
 PACK_ARRAYS = (
@@ -34,6 +34,16 @@ PACK_ARRAYS = (
     "edge_u", "edge_v", "edge_key", "length", "dark",
     "metric_coords", "metric_offsets", "line_coords", "line_offsets",
 )
+
+# The files for every city ship inside one function with a size limit, so each
+# array is saved in the smallest type that keeps what routing needs. Shapes in
+# metres are good to half a metre, plenty for a risk that fades over 120 m.
+SAVED_TYPES = {
+    "edge_u": np.int32, "edge_v": np.int32, "edge_key": np.int16, "length": np.float32, "dark": np.float32,
+    "metric_coords": np.float32, "metric_offsets": np.int32, "line_offsets": np.int32,
+}
+# Map lines are saved as whole numbers of this many per degree, about 1 cm.
+LINE_UNITS = 1e7
 
 
 @dataclass
@@ -223,6 +233,12 @@ def pack_graph(graph):
     )
 
 
+def _to_saved(name, array):
+    if name == "line_coords":
+        return np.round(np.asarray(array) * LINE_UNITS).astype(np.int32)
+    return np.asarray(array, dtype=SAVED_TYPES[name]) if name in SAVED_TYPES else array
+
+
 def save_pack(pack, path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +248,7 @@ def save_pack(pack, path):
     # uncompressed because reading it is the part a cold start waits for.
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as fh:
-        np.savez(fh, version=np.array(PACK_VERSION), **{name: getattr(pack, name) for name in PACK_ARRAYS})
+        np.savez(fh, version=np.array(PACK_VERSION), **{name: _to_saved(name, getattr(pack, name)) for name in PACK_ARRAYS})
     os.replace(tmp, path)
 
 
@@ -242,7 +258,9 @@ def read_pack(path):
         version = int(data["version"]) if "version" in data.files else None
         if version != PACK_VERSION:
             raise ValueError(f"{path} was built by an older version, rebuild it with python street_graph.py")
-        return StreetPack(**{name: data[name] for name in PACK_ARRAYS})
+        arrays = {name: data[name] for name in PACK_ARRAYS}
+    arrays["line_coords"] = arrays["line_coords"] / LINE_UNITS
+    return StreetPack(**arrays)
 
 
 def build_pack(place=GRAPH_PLACE):

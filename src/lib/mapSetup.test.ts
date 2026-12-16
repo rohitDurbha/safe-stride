@@ -36,14 +36,16 @@ describe("initialLocation", () => {
 });
 
 describe("inServiceArea", () => {
-  it("accepts Oakland and refuses other cities", () => {
+  it("accepts the covered cities and refuses others", () => {
     expect(inServiceArea(DEFAULT_LOCATION)).toBe(true);
-    expect(inServiceArea([37.7793, -122.4193])).toBe(false); // San Francisco
+    expect(inServiceArea([37.7793, -122.4193])).toBe(true); // San Francisco
+    expect(inServiceArea([37.3362, -121.8906])).toBe(true); // San Jose
+    expect(inServiceArea([37.5485, -121.9886])).toBe(false); // Fremont
     expect(inServiceArea([40.7128, -74.006])).toBe(false); // New York
     expect(inServiceArea([37.95, -122.27])).toBe(false); // north of the box
   });
 
-  it("ignores a saved location outside Oakland", () => {
+  it("ignores a saved location outside the covered cities", () => {
     const storage = { getItem: () => "[40.7128, -74.006]" };
     expect(initialLocation(storage)).toEqual(DEFAULT_LOCATION);
   });
@@ -88,5 +90,6 @@ describe("routeQuery period", () => {
     const req = { destination: "Lake Merritt", source: "Uptown", destinationCoords: null, sourceCoords: null, userLocation: null };
     expect(routeQuery(req)!.has("period")).toBe(false);
     expect(routeQuery({ ...req, period: "night" })!.get("period")).toBe("night");
+    expect(routeQuery({ ...req, city: "san-jose" })!.get("city")).toBe("san-jose");
   });
 });

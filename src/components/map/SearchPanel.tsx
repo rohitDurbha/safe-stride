@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowUpDown, Circle, Loader2, MapPin, Search, X } from 'luci
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { Place, searchPlaces, shortName } from '@/lib/places';
+import type { City } from '@/lib/cities';
 import type { LatLon } from '@/lib/mapSetup';
 
 export type Period = 'auto' | 'day' | 'night';
@@ -19,6 +20,8 @@ type Field = 'source' | 'destination';
 
 interface SearchPanelProps {
   mode: 'pill' | 'edit' | 'route';
+  /** Where addresses are looked up. */
+  city: City;
   value: DirectionsValue;
   onChange: (next: DirectionsValue) => void;
   onOpen: () => void;
@@ -37,7 +40,7 @@ const PERIODS: { value: Period; label: string }[] = [
 ];
 
 const SearchPanel: React.FC<SearchPanelProps> = ({
-  mode, value, onChange, onOpen, onClose, onClear, onSubmit, isRouting, accessory,
+  mode, city, value, onChange, onOpen, onClose, onClear, onSubmit, isRouting, accessory,
 }) => {
   const [activeField, setActiveField] = useState<Field>('destination');
   const [suggestions, setSuggestions] = useState<Place[]>([]);
@@ -56,7 +59,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
     setSearching(true);
     debounceRef.current = setTimeout(async () => {
       try {
-        const places = await searchPlaces(query);
+        const places = await searchPlaces(query, city);
         if (id === searchIdRef.current) setSuggestions(places);
       } catch (err) {
         console.warn('Address suggestions are unavailable right now', err);
@@ -214,7 +217,7 @@ const SearchPanel: React.FC<SearchPanelProps> = ({
         <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-border/70 py-1.5 animate-fade-up" aria-label="Suggested places">
           {searching && suggestions.length === 0 && (
             <li className="flex items-center gap-3 px-5 py-3 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Searching Oakland
+              <Loader2 className="h-4 w-4 animate-spin" /> Searching {city.name}
             </li>
           )}
           {suggestions.map((s, i) => {

@@ -5,6 +5,7 @@ import { Layers, LocateFixed, Minus, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { apiUrl, readToken } from '@/lib/api';
+import { CITIES, CITY_NAMES, type City, type CityData, cityAt, dataNote, parseCityData } from '@/lib/cities';
 import { LatLon, inServiceArea, initialLocation, routeQuery, saveLocation } from '@/lib/mapSetup';
 import type { RouteSummary } from '@/lib/routeSummary';
 import { displayName, renewSession } from '@/lib/session';
@@ -47,6 +48,8 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
   const [map, setMap] = useState<L.Map | null>(null);
 
   const [userLocation, setUserLocation] = useState<LatLon>(() => initialLocation());
+  const city = cityAt(userLocation) ?? CITIES[0];
+  const [cityData, setCityData] = useState<CityData[]>([]);
   const [startCenter] = useState<LatLon>(userLocation);
   const [user, setUser] = useState<StoredUser | null>(() => readStoredUser());
   // Set when the server turns the saved token away.
@@ -159,6 +162,19 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
     };
   }, []);
 
+  // Where each city's crime data comes from, shown under the heatmap legend.
+  useEffect(() => {
+    if (!showHeatmap || cityData.length) return;
+    const controller = new AbortController();
+    fetch(apiUrl('/cities'), { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setCityData(parseCityData(data)))
+      .catch(() => {
+        // The hotspots still work without the note.
+      });
+    return () => controller.abort();
+  }, [showHeatmap, cityData.length]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setEditing(false);
@@ -166,6 +182,16 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // Moves the map and the starting pin downtown, so searches, routes and
+  // hotspots all follow the city that was picked.
+  const chooseCity = (next: City) => {
+    if (next.key === city.key) return;
+    saveLocation(next.center);
+    setUserLocation(next.center);
+    setDirections(EMPTY_DIRECTIONS);
+    mapInstanceRef.current?.setView(next.center, 14, { animate: false });
+  };
 
   const locateUser = () => {
     if (!navigator.geolocation) {
@@ -178,11 +204,11 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
         setIsLocating(false);
         const here: LatLon = [position.coords.latitude, position.coords.longitude];
         if (!inServiceArea(here)) {
-          // The streets and crime data only cover Oakland, so a start from
-          // here would be refused. Keep the Oakland start instead.
+          // There are no streets or crime data here, so a start from here
+          // would be refused. Keep the city on screen instead.
           toast({
-            title: 'You are outside Oakland',
-            description: 'SafeStride only covers Oakland. Type a starting point there, or routes will start from the pin on the map.',
+            title: 'You are outside the covered cities',
+            description: `SafeStride covers ${CITY_NAMES}. Type a starting point there, or routes will start from the pin on the map.`,
           });
           return;
         }
@@ -192,7 +218,7 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
       },
       () => {
         setIsLocating(false);
-        toast({ variant: 'destructive', title: 'Location access denied', description: 'Routes will start from downtown Oakland instead.' });
+        toast({ variant: 'destructive', title: 'Location access denied', description: 'Routes will start from the pin on the map instead.' });
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
     );
@@ -203,6 +229,7 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
       ...directions,
       userLocation,
       period: directions.period === 'auto' ? null : directions.period,
+      city: city.key,
     });
     if (!params) return;
     setIsRouting(true);
@@ -257,6 +284,9 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
     sheetHeader = <ExploreHeader name={displayName(user).split(' ')[0]} hour={hour} />;
     sheetBody = (
       <ExploreBody
+        city={city}
+        onCity={chooseCity}
+        cityNote={dataNote(cityData.find((c) => c.key === city.key))}
         showHeatmap={showHeatmap}
         onToggleHeatmap={() => setShowHeatmap((v) => !v)}
         onReport={() => { setPanel('report'); setSheetCollapsed(false); }}
@@ -284,13 +314,14 @@ const MapScreen: React.FC<MapScreenProps> = ({ initialHeatmap = false }) => {
       <div ref={attachMap} id="map-container" className="absolute inset-0 z-0" aria-label="Map" />
 
       {map && <MapMarker position={userLocation} map={map} />}
-      {map && showHeatmap && <HeatmapLayer map={map} scheme={scheme} reportsSent={reportsSent} />}
+      {map && showHeatmap && <HeatmapLayer map={map} scheme={scheme} city={city.key} reportsSent={reportsSent} />}
 
       {/* Search on top and the panel below it. On phones these split to the top and bottom edges. */}
       <div className="contents md:pointer-events-none md:absolute md:bottom-4 md:left-4 md:top-4 md:z-[1000] md:flex md:w-[400px] md:flex-col md:gap-3">
         <div className="pointer-events-auto fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[1200] md:static">
           <SearchPanel
             mode={searchMode}
+            city={city}
             value={directions}
             onChange={setDirections}
             onOpen={() => setEditing(true)}

@@ -17,14 +17,18 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import date
 from dataclasses import dataclass, field
 from typing import Callable
 
 ROUTE_QUERY = "start_lat=37.8044&start_lon=-122.2712&end_lat=37.8100&end_lon=-122.2620&period=day"
-# From San Francisco City Hall to downtown Oakland. The street graph only
-# covers Oakland, so the backend must refuse this instead of drawing a route
-# from the nearest Oakland street.
-OUTSIDE_ROUTE_QUERY = "start_lat=37.7793&start_lon=-122.4193&end_lat=37.8100&end_lon=-122.2620&period=day"
+# From Sacramento to downtown Oakland. No covered city holds the start, so the
+# backend must refuse this instead of drawing a route from the nearest street.
+OUTSIDE_ROUTE_QUERY = "start_lat=38.5816&start_lon=-121.4944&end_lat=37.8100&end_lon=-122.2620&period=day"
+
+
+# Both cities publish within a few days. Two weeks means something broke.
+MAX_DATA_AGE_DAYS = 14
 
 
 @dataclass
@@ -58,7 +62,7 @@ class Check:
 def refuses_outside_start(resp: Response) -> str | None:
     data = resp.json()
     if not isinstance(data, dict) or data.get("outside_area") != "start":
-        return "reply does not name the start as outside Oakland"
+        return "reply does not name the start as outside the covered cities"
     if "Oakland" not in str(data.get("error", "")):
         return "reply has no message for the map"
     return None
@@ -187,7 +191,7 @@ CHECKS = [
     Check("backend startup timings", "GET", "/api/health", (200,), content=has_startup_timings,
           details=startup_lines),
     Check("heatmap", "GET", "/api/heatmap_data", (200,), content=has_hotspots, timeout=120),
-    Check("route that starts outside Oakland", "GET", f"/api/safe_path?{OUTSIDE_ROUTE_QUERY}", (422,),
+    Check("route that starts outside every city", "GET", f"/api/safe_path?{OUTSIDE_ROUTE_QUERY}", (422,),
           content=refuses_outside_start),
     Check("emergency contact alerts", "GET", "/api/alerts", (200,), content=has_alert_setting,
           details=alert_lines),
@@ -209,6 +213,42 @@ CHECKS = [
     Check("incident report without a token", "POST", "/api/report_audio", (401,), body={}),
     Check("unauthenticated add_user route is gone", "POST", "/api/add_user", (404, 405), body={}),
     Check("full crimes dump is gone", "GET", "/api/crimes", (404,)),
+]
+
+# San Francisco City Hall to the Ferry Building, and San Jose's Diridon
+# Station to City Hall. Kept apart because the end to end tests, which run the
+# checks above, only have a small Oakland street map.
+CITY_ROUTES = {
+    "san-francisco": ("San Francisco", "start_lat=37.7793&start_lon=-122.4193&end_lat=37.7955&end_lon=-122.3937"),
+    "san-jose": ("San Jose", "start_lat=37.3297&start_lon=-121.9020&end_lat=37.3377&end_lon=-121.8863"),
+}
+
+
+def fresh_data(resp: Response) -> str | None:
+    """Both daily feeds must be there and still be moving."""
+    data = resp.json()
+    cities = {c.get("key"): c for c in data} if isinstance(data, list) else {}
+    for key, (name, _) in CITY_ROUTES.items():
+        last = cities.get(key, {}).get("last_day")
+        if not last:
+            return f"{name} has no crime data"
+        age = (date.today() - date.fromisoformat(last)).days
+        if age > MAX_DATA_AGE_DAYS:
+            return f"{name}'s newest crime is {age} days old, so its daily import is stuck"
+    return None
+
+
+def city_lines(resp: Response, earlier=None) -> list[str]:
+    return [f"{c.get('name')}: {c.get('crimes')} crimes, {c.get('first_day')} to {c.get('last_day')}"
+            for c in resp.json() or []]
+
+
+CITY_CHECKS = [
+    Check("cities and their data", "GET", "/api/cities", (200,), content=fresh_data, details=city_lines),
+    *(Check(f"{what} in {name}", "GET", path, (200,), content=content, timeout=120)
+      for key, (name, query) in CITY_ROUTES.items()
+      for what, path, content in (("route", f"/api/safe_path?{query}&period=day", has_route),
+                                  ("heatmap", f"/api/heatmap_data?city={key}", has_hotspots))),
 ]
 
 
@@ -262,7 +302,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: live_check.py SITE_URL", file=sys.stderr)
         return 2
-    results = run(argv[1])
+    results = run(argv[1], CHECKS + CITY_CHECKS)
     failed = [c.name for c, problem in results if problem]
     print(f"{len(results) - len(failed)} of {len(results)} checks passed")
     return 1 if failed else 0

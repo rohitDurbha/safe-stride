@@ -195,14 +195,37 @@ def test_the_failed_login_probe_uses_a_new_address_each_run():
 
 
 def test_a_route_from_outside_oakland_must_be_refused_with_a_message():
-    check = check_named("route that starts outside Oakland")
+    check = check_named("route that starts outside every city")
     assert check.expect == (422,)
     good = Response(422, json.dumps({"error": "The starting point is 13.5 km from the nearest Oakland street.",
                                       "outside_area": "start"}).encode())
     assert live_check.evaluate(check, good) is None
-    assert live_check.evaluate(check, Response(422, b'{"error": "x"}')) == "reply does not name the start as outside Oakland"
+    assert live_check.evaluate(check, Response(422, b'{"error": "x"}')) == "reply does not name the start as outside the covered cities"
     assert live_check.evaluate(check, Response(422, b'{"outside_area": "start"}')) == "reply has no message for the map"
     assert live_check.evaluate(check, Response(200, b'{"route": [[1, 2], [3, 4]]}')) is not None
+
+
+def test_both_new_cities_need_fresh_data():
+    from datetime import date, timedelta
+
+    check = next(c for c in live_check.CITY_CHECKS if c.path == "/api/cities")
+
+    def reply(sf_age, sj_age):
+        return Response(200, json.dumps([
+            {"key": key, "name": key, "crimes": 5000, "first_day": "2026-01-01",
+             "last_day": (date.today() - timedelta(days=age)).isoformat()}
+            for key, age in (("san-francisco", sf_age), ("san-jose", sj_age))]).encode())
+
+    assert live_check.evaluate(check, reply(2, 2)) is None
+    assert live_check.evaluate(check, reply(2, 30)) == "San Jose's newest crime is 30 days old, so its daily import is stuck"
+    assert live_check.evaluate(check, Response(200, b"[]")) == "San Francisco has no crime data"
+
+
+def test_every_new_city_has_a_route_and_a_heatmap_check():
+    paths = [c.path for c in live_check.CITY_CHECKS]
+    for key in ("san-francisco", "san-jose"):
+        assert f"/api/heatmap_data?city={key}" in paths
+    assert sum("/api/safe_path" in p for p in paths) == 2
 
 
 def test_signup_with_an_invalid_email_must_be_refused_by_the_email_check():

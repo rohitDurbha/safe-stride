@@ -129,6 +129,16 @@ Every session opens the live link first, adds anything broken here, and fixes th
   - [x] a. `src/lib/reportLocation.ts` (covered by `reportLocation.test.ts`) waits up to 5 seconds for a position that is still coming, then sends the pin labelled `location_source: "map"`. The panel says when the location is not shared and asks people to say where they are.
   - [x] b. For those reports the email says the location is unknown and asks the contact to call, and a known location now comes with a map link. They are saved with `on_map: false`, which keeps them out of the heatmap and the street scores, and so are reports from outside Oakland. The reply carries `counts_toward_routes`, so the app no longer claims they count. Reports saved before this keep counting. Route tests, feed tests and an end to end test cover it, and a slow and a refused position were checked in headless Chromium on a phone sized screen with the API mocked.
 
+- [x] 21. Cover San Francisco and San Jose as well as Oakland, with the most recent police data each city publishes and the same scoring, routes and heatmap.
+  - [x] a. `backend/city_crimes.py` downloads the last 90 days for both cities and turns them into Oakland's format and crime types. The first import on December 15, 2026 gave 9,866 San Francisco crimes and 5,898 in San Jose, both from September 16 to December 13. `test_city_crimes.py` covers the type mapping, duplicates, left out records and failed downloads.
+  - [x] b. San Jose publishes block addresses without coordinates. `backend/sj_addresses.py` places them with the city's own address ranges and street corners, which found 97.3% of them, and the import fails below 85%.
+  - [x] c. `backend/city_runtime.py` loads a city's streets and scores when someone first needs them, so Oakland starts as fast as before. Street files are saved in smaller number types so all three cities fit one function.
+  - [x] d. The map has a city picker that moves the pin, the address search and the hotspots, and a line under the heatmap legend says where the data comes from and which days it covers.
+  - [x] e. The deploy runs daily to refresh both cities, and the live check asks for a route and a heatmap in each and fails when their data stops moving.
+- [ ] 22. Keep the new cities' data going and bring Oakland's up to date.
+  - [ ] a. In January 2027 add the link of San Jose's 2027 file to `SJ_CALLS` in `backend/city_crimes.py`. The deploy log warns until it is there.
+  - [ ] b. Oakland still uses January to April 2025. Check whether the city's 90 day crime feed can replace it through the same daily import.
+
 ## Needs Rohit
 
 - Open the Rate limits page in Google AI Studio (aistudio.google.com/rate-limit) for the project that owns `GOOGLE_API_KEY` and note the free tier requests per minute, tokens per minute and requests per day for `gemini-3.1-flash-lite`. The app now assumes at most 10 a minute, 200 a day and 300,000 tokens a day. If the real numbers are higher, set the `GEMINI_DAILY_REQUESTS`, `GEMINI_MINUTE_REQUESTS` and `GEMINI_DAILY_TOKENS` repository variables to about half of them.

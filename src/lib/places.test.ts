@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CITIES } from "./cities";
 import { createPlaceSearch, parsePlaces, placeSearchUrl, shortName } from "./places";
 
 const reply = [
@@ -28,11 +29,11 @@ describe("parsePlaces", () => {
 });
 
 describe("placeSearchUrl", () => {
-  it("limits the search to Oakland", () => {
-    const url = new URL(placeSearchUrl("lake merritt"));
+  it("limits the search to the city on screen", () => {
+    const url = new URL(placeSearchUrl("lake merritt", CITIES[0]));
     expect(url.searchParams.get("q")).toBe("lake merritt");
     expect(url.searchParams.get("bounded")).toBe("1");
-    expect(url.searchParams.get("viewbox")).toBe("-122.35,37.90,-122.15,37.70");
+    expect(url.searchParams.get("viewbox")).toBe("-122.35,37.9,-122.15,37.7");
   });
 });
 
@@ -52,14 +53,14 @@ describe("createPlaceSearch", () => {
   it("skips short queries without a request", async () => {
     const calls: { url: string }[] = [];
     const search = createPlaceSearch(fakeFetch(calls));
-    expect(await search("  la ")).toEqual([]);
+    expect(await search("  la ", CITIES[0])).toEqual([]);
     expect(calls).toHaveLength(0);
   });
 
   it("sends no custom User-Agent header", async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const t = fakeClock();
-    await createPlaceSearch(fakeFetch(calls), 1000, t)("Lake Merritt");
+    await createPlaceSearch(fakeFetch(calls), 1000, t)("Lake Merritt", CITIES[0]);
     expect(calls[0].init?.headers).toEqual({ "Accept-Language": "en" });
   });
 
@@ -67,18 +68,18 @@ describe("createPlaceSearch", () => {
     const calls: { url: string }[] = [];
     const t = fakeClock();
     const search = createPlaceSearch(fakeFetch(calls), 1000, t);
-    await Promise.all([search("aaa"), search("bbb"), search("ccc")]);
+    await Promise.all([search("aaa", CITIES[0]), search("bbb", CITIES[0]), search("ccc", CITIES[0])]);
     expect(calls).toHaveLength(3);
     expect(t.clock.slept).toEqual([1000, 2000]);
 
     t.clock.t += 5000;
-    await search("ddd");
+    await search("ddd", CITIES[0]);
     expect(t.clock.slept).toEqual([1000, 2000]);
   });
 
   it("throws on an error reply", async () => {
     const search = createPlaceSearch(fakeFetch([], {}, 429), 1000, fakeClock());
-    await expect(search("Lake Merritt")).rejects.toThrow("429");
+    await expect(search("Lake Merritt", CITIES[0])).rejects.toThrow("429");
   });
 });
 

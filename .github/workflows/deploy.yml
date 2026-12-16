@@ -10,6 +10,10 @@ on:
     paths-ignore:
       - "**.md"
   workflow_dispatch:
+  # San Francisco publishes its police reports by 10 AM Pacific and San Jose
+  # its calls every day, so a daily deploy keeps both cities current.
+  schedule:
+    - cron: "23 20 * * *"
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ jobs:
   deploy:
     name: Test and deploy to Vercel
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       MONGO_URI: ${{ secrets.MONGO_URI }}
@@ -82,12 +86,70 @@ jobs:
         with:
           path: backend/cache/oakland_walk.npz
           key: ${{ steps.graph-cache.outputs.cache-primary-key }}
-      # Matches every crime in crime_rate.csv to its nearby streets once, so
-      # the function scores streets from this file on start instead of
-      # reading all crimes from Atlas and running the spatial query.
+      # The same for the other cities. Each has its own cache entry, because
+      # their downloads take minutes.
+      - name: Restore San Francisco's street graph
+        id: sf-graph
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/cache/san_francisco_walk.npz
+          key: street-graph-san-francisco-${{ hashFiles('backend/street_graph.py', 'backend/routing.py', 'backend/requirements-build.txt') }}
+      - name: Download and pack San Francisco's street graph
+        if: steps.sf-graph.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: python street_graph.py san-francisco
+      - name: Save San Francisco's street graph
+        if: steps.sf-graph.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: backend/cache/san_francisco_walk.npz
+          key: ${{ steps.sf-graph.outputs.cache-primary-key }}
+      - name: Restore San Jose's street graph
+        id: sj-graph
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/cache/san_jose_walk.npz
+          key: street-graph-san-jose-${{ hashFiles('backend/street_graph.py', 'backend/routing.py', 'backend/requirements-build.txt') }}
+      - name: Download and pack San Jose's street graph
+        if: steps.sj-graph.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: python street_graph.py san-jose
+      - name: Save San Jose's street graph
+        if: steps.sj-graph.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: backend/cache/san_jose_walk.npz
+          key: ${{ steps.sj-graph.outputs.cache-primary-key }}
+      # The last good police data comes back first, so a portal that is down
+      # leaves a city a day older instead of stopping the deploy.
+      - name: Restore the last police data
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            backend/cache/*_crimes.csv
+            backend/cache/san_jose_addresses.json
+          key: city-crimes-${{ github.run_id }}
+          restore-keys: city-crimes-
+      - name: Download recent police data for San Francisco and San Jose
+        working-directory: backend
+        run: python city_crimes.py
+      - name: Save the police data
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            backend/cache/*_crimes.csv
+            backend/cache/san_jose_addresses.json
+          key: city-crimes-${{ github.run_id }}-${{ github.run_attempt }}
+      # Matches every crime to its nearby streets once, so the function scores
+      # streets from these files instead of reading all crimes from Atlas and
+      # running the spatial query.
       - name: Match crimes to streets
         working-directory: backend
-        run: python crime_index.py
+        run: |
+          python crime_index.py
+          python crime_index.py san-francisco
+          python crime_index.py san-jose
+          ls -l cache
       # Prints how long each part of a cold start takes on the real graph, so
       # a slow first route on the live site can be traced to one phase.
       - name: Time a backend cold start

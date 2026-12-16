@@ -1,10 +1,12 @@
 /**
- * Address suggestions from the public Nominatim server, limited to Oakland.
+ * Address suggestions from the public Nominatim server, limited to one city.
  *
  * Nominatim's usage policy allows at most one request per second, so every
  * search goes through one shared pacer. Browsers do not allow a custom
  * User-Agent header, and Nominatim identifies browser apps by their Referer.
  */
+import type { City } from "./cities";
+
 export type LatLon = [number, number];
 
 export interface Place {
@@ -13,7 +15,6 @@ export interface Place {
 }
 
 export const NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search";
-export const OAKLAND_VIEWBOX = "-122.35,37.90,-122.15,37.70";
 export const MIN_QUERY_LENGTH = 3;
 export const MAX_PLACES = 5;
 
@@ -29,11 +30,11 @@ export function parsePlaces(data: unknown): Place[] {
     .slice(0, MAX_PLACES);
 }
 
-export function placeSearchUrl(query: string): string {
+export function placeSearchUrl(query: string, city: City): string {
   const params = new URLSearchParams({
     format: "json",
     q: query,
-    viewbox: OAKLAND_VIEWBOX,
+    viewbox: [city.west, city.north, city.east, city.south].join(","),
     bounded: "1",
     limit: String(MAX_PLACES),
   });
@@ -58,7 +59,7 @@ export function createPlaceSearch(
 ) {
   let nextAllowedAt = 0;
 
-  return async function searchPlaces(query: string): Promise<Place[]> {
+  return async function searchPlaces(query: string, city: City): Promise<Place[]> {
     const q = query.trim();
     if (q.length < MIN_QUERY_LENGTH) return [];
 
@@ -67,7 +68,7 @@ export function createPlaceSearch(
     nextAllowedAt = Math.max(now, nextAllowedAt) + minIntervalMs;
     if (wait > 0) await clock.sleep(wait);
 
-    const res = await fetcher(placeSearchUrl(q), { headers: { "Accept-Language": "en" } });
+    const res = await fetcher(placeSearchUrl(q, city), { headers: { "Accept-Language": "en" } });
     if (!res.ok) throw new Error(`Address search answered ${res.status}`);
     return parsePlaces(await res.json());
   };

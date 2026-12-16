@@ -303,7 +303,7 @@ def test_a_report_filed_here_counts_in_the_very_next_route(client, account):
 def test_a_report_with_only_the_map_pin_stays_off_the_map(client, db, account):
     before = client.get("/api/health").get_json()["reports"]["counted"]
     for place in ({"lat": 37.8051, "lon": -122.2703, "location_source": "map"},
-                  {"lat": 37.7793, "lon": -122.4193, "location_source": "device"}):
+                  {"lat": 38.5816, "lon": -121.4944, "location_source": "device"}):
         resp = client.post("/api/report_audio", headers=auth(account["token"]),
                            json={"transcript": "Someone robbed me", **place})
         assert resp.status_code == 200, resp.get_data(as_text=True)
