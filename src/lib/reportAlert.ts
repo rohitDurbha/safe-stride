@@ -40,7 +40,7 @@ export function reportToast(status: ContactStatus, counts = true): ReportToast {
         title: "Report sent",
         description: (counts
           ? "It now counts toward nearby routes."
-          : "It was saved without a spot on the map, because no location in Oakland came with it.")
+          : "It was saved without a spot on the map, because no location in a city SafeStride covers came with it.")
           + " Add an emergency contact in your profile so reports can alert them.",
         warn: false,
       };

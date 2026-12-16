@@ -9,8 +9,7 @@ was typed.
 """
 import math
 
-# Bias searches to Oakland, where the street graph is.
-OAKLAND_VIEWBOX = [(37.90, -122.35), (37.70, -122.15)]
+from cities import OAKLAND
 
 
 class LazyGeocoder:
@@ -58,8 +57,8 @@ def _coordinate(args, lat_key, lon_key):
     return lat, lon
 
 
-def geocode(geolocator, query, label):
-    location = geolocator.geocode(query, viewbox=OAKLAND_VIEWBOX, bounded=True)
+def geocode(geolocator, query, label, city=OAKLAND):
+    location = geolocator.geocode(query, viewbox=city.viewbox, bounded=True)
     if not location:
         location = geolocator.geocode(query)
     if not location:
@@ -67,8 +66,11 @@ def geocode(geolocator, query, label):
     return location.latitude, location.longitude
 
 
-def resolve_endpoints(args, geolocator):
-    """Return ((start_lat, start_lon), (end_lat, end_lon)) for a route request."""
+def resolve_endpoints(args, geolocator, city=OAKLAND):
+    """Return ((start_lat, start_lon), (end_lat, end_lon)) for a route request.
+
+    Typed addresses are looked up in ``city`` first.
+    """
     source = (args.get("source") or "").strip()
     destination = (args.get("destination") or "").strip()
 
@@ -76,10 +78,10 @@ def resolve_endpoints(args, geolocator):
     if end is None:
         if not destination:
             raise EndpointError("A destination is required")
-        end = geocode(geolocator, destination, "Destination")
+        end = geocode(geolocator, destination, "Destination", city)
 
     if source:
-        start = geocode(geolocator, source, "Starting point")
+        start = geocode(geolocator, source, "Starting point", city)
     else:
         start = _coordinate(args, "start_lat", "start_lon")
         if start is None:

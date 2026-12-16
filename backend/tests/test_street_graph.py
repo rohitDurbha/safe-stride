@@ -101,6 +101,16 @@ def test_save_and_read_round_trip_feeds_the_router(tmp_path):
     assert result.distance_m == pytest.approx(600)
 
 
+def test_the_compact_file_keeps_positions_to_within_a_metre(tmp_path):
+    path = tmp_path / "g.npz"
+    pack = tiny_pack()
+    street_graph.save_pack(pack, path)
+    read = street_graph.read_pack(path)
+    assert np.abs(read.line_coords - pack.line_coords).max() < 1e-7
+    assert np.abs(read.metric_coords - pack.metric_coords).max() < 0.5
+    assert read.edge_keys == pack.edge_keys
+
+
 def test_reading_a_pack_from_another_version_asks_for_a_rebuild(tmp_path, monkeypatch):
     path = tmp_path / "g.npz"
     street_graph.save_pack(tiny_pack(), path)
@@ -167,7 +177,7 @@ def test_a_pack_built_by_running_the_script_can_be_read_by_the_server(tmp_path, 
     import sys
 
     out = tmp_path / "g.npz"
-    monkeypatch.setattr(street_graph, "build_pack", tiny_pack)
+    monkeypatch.setattr(street_graph, "build_pack", lambda *place: tiny_pack())
     monkeypatch.setattr(sys, "argv", ["street_graph.py", str(out)])
     runpy.run_path(street_graph.__file__, run_name="__main__")
 

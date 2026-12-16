@@ -55,7 +55,7 @@ const Login = () => {
             <Navigation className="h-6 w-6" />
           </span>
           <h1 className="text-[28px] font-semibold tracking-tight">SafeStride</h1>
-          <p className="mt-1.5 text-[15px] text-muted-foreground">Walk Oakland the safer way.</p>
+          <p className="mt-1.5 text-[15px] text-muted-foreground">Walk the Bay Area the safer way.</p>
         </div>
 
         <div className="surface-solid rounded-[28px] p-5 sm:p-6">

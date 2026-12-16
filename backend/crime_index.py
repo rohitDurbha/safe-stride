@@ -1,6 +1,6 @@
 """Match every crime to the streets near it once, at deploy time.
 
-    python crime_index.py [path/to/oakland_walk.npz]
+    python crime_index.py [city or path/to/oakland_walk.npz]
 
 On a cold start the backend used to read all 10,685 crimes from MongoDB Atlas
 and run the spatial query that spreads each one over nearby streets. On the
@@ -23,11 +23,12 @@ server falls back to reading the crimes from MongoDB.
 from __future__ import annotations
 
 import gzip
+import json
 import os
 import pickle
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,17 @@ def save_index(index, path):
     os.replace(tmp, path)
 
 
+def save_heatmap(index, path):
+    """The hotspots and the dates they cover, small enough to read on their own.
+
+    The heatmap of a city can then be drawn without loading its streets.
+    """
+    known = index.seconds[~np.isnan(index.seconds)]
+    days = [(EPOCH + timedelta(seconds=float(s))).date().isoformat() for s in (known.min(), known.max())] if len(known) else [None, None]
+    path.write_text(json.dumps({"crimes": index.crime_count, "first_day": days[0], "last_day": days[1],
+                                "cells": index.heatmap_cells}), encoding="utf-8")
+
+
 def load_index(edge_count, path=None, log=print):
     """Return the saved index for a graph with ``edge_count`` streets, or None."""
     path = Path(path) if path is not None else index_path()
@@ -135,19 +147,24 @@ def load_index(edge_count, path=None, log=print):
 
 
 def main(argv=None):
+    from cities import OAKLAND, city_named
     from seed_crimes import read_crimes
     from street_graph import load_street_graph
 
     argv = sys.argv[1:] if argv is None else argv
-    graph_file = Path(argv[0]) if argv else None
+    city = city_named(argv[0]) if argv else None
+    # Without a city this is Oakland, whose files can be moved by settings.
+    graph_file = city.graph_file if city else Path(argv[0]) if argv else None
 
     def no_build():
         raise SystemExit("No packed street graph found, build it first with python street_graph.py")
 
     pack, _ = load_street_graph(graph_file, build=no_build, log=lambda _msg: None)
-    index = build_index(pack, read_crimes())
-    path = index_path()
+    crimes = read_crimes(city.crimes_file) if city and city is not OAKLAND else read_crimes()
+    index = build_index(pack, crimes)
+    path = city.index_file if city else index_path()
     save_index(index, path)
+    save_heatmap(index, path.with_name((city or OAKLAND).heatmap_file.name))
     print(
         f"Matched {index.crime_count} crimes to streets in {len(index.edge_idx)} pairs and "
         f"{len(index.heatmap_cells)} heatmap cells, saved to {path} ({path.stat().st_size / 1e6:.1f} MB)"

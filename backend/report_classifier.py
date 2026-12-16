@@ -60,7 +60,7 @@ RESPONSE_SCHEMA = {
     "required": ["matches"],
 }
 
-PROMPT_TEMPLATE = """You classify spoken safety reports from people walking in Oakland.
+PROMPT_TEMPLATE = """You classify spoken safety reports from people walking in the San Francisco Bay Area.
 Pick every crime category that fits the transcript below and give each one a
 confidence between 0 and 1. Return an empty list if none of them fit.
 

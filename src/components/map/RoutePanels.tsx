@@ -3,6 +3,7 @@ import { Clock, Footprints, Layers, LocateFixed, Mic, Moon, Pencil, ShieldCheck,
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { RouteSummary, routeStats } from '@/lib/routeSummary';
+import { CITIES, CITY_NAMES, type City } from '@/lib/cities';
 import type { MapStyle } from '@/lib/tiles';
 
 /* ---------- Route found ---------- */
@@ -125,6 +126,10 @@ export const ExploreHeader = ({ name, hour }: { name: string; hour: number }) =>
 );
 
 interface ExploreBodyProps {
+  city: City;
+  onCity: (city: City) => void;
+  /** Where this city's crime data comes from, once known. */
+  cityNote: string | null;
   showHeatmap: boolean;
   onToggleHeatmap: () => void;
   onReport: () => void;
@@ -135,22 +140,46 @@ interface ExploreBodyProps {
   onMapStyle: (style: MapStyle) => void;
 }
 
-export const ExploreBody = ({ showHeatmap, onToggleHeatmap, onReport, onLocate, isLocating, mapStyle, onMapStyle }: ExploreBodyProps) => (
+export const ExploreBody = ({ city, onCity, cityNote, showHeatmap, onToggleHeatmap, onReport, onLocate, isLocating, mapStyle, onMapStyle }: ExploreBodyProps) => (
   <div className="space-y-4">
+    <CityPicker value={city} onChange={onCity} />
     <div className="grid grid-cols-3 gap-2">
       <Tile icon={<Layers />} label="Heatmap" active={showHeatmap} onClick={onToggleHeatmap} />
       <Tile icon={<Mic />} label="Report" onClick={onReport} />
       <Tile icon={<LocateFixed className={cn(isLocating && 'animate-pulse')} />} label="Locate me" onClick={onLocate} />
     </div>
     {showHeatmap && <HeatLegend />}
+    {showHeatmap && cityNote && <p className="px-1 text-[12px] leading-relaxed text-muted-foreground">{cityNote}</p>}
     {mapStyle && <MapStylePicker value={mapStyle} onChange={onMapStyle} />}
     <div className="flex items-start gap-3 rounded-2xl border border-border/70 p-4">
       <Footprints className="mt-0.5 h-[18px] w-[18px] shrink-0" />
       <p className="text-[13px] leading-relaxed text-muted-foreground">
-        Routes cover Oakland. They weigh recent crime data, community reports and street lighting, and never more than
+        Routes cover {CITY_NAMES}. They weigh recent crime data, community reports and street lighting, and never more than
         one and a half times the shortest walk.
       </p>
     </div>
+  </div>
+);
+
+const CityPicker = ({ value, onChange }: { value: City; onChange: (city: City) => void }) => (
+  <div className="no-scrollbar flex gap-2 overflow-x-auto" role="radiogroup" aria-label="City">
+    {CITIES.map((city) => (
+      <button
+        key={city.key}
+        type="button"
+        role="radio"
+        aria-checked={value.key === city.key}
+        onClick={() => onChange(city)}
+        className={cn(
+          'press h-9 shrink-0 rounded-full border px-4 text-[13px] font-medium transition-colors',
+          value.key === city.key
+            ? 'border-foreground bg-foreground text-background'
+            : 'border-border bg-transparent text-foreground hover:bg-accent',
+        )}
+      >
+        {city.name}
+      </button>
+    ))}
   </div>
 );
 

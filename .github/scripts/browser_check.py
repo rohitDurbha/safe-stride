@@ -236,10 +236,24 @@ def run(base: str) -> list[Step]:
                 timeout=15_000)
             return None
 
+        def switch_city(name, key):
+            def action():
+                with page.expect_response(lambda r: f"/api/heatmap_data?city={key}" in r.url, timeout=120_000) as info:
+                    page.get_by_role("radio", name=name, exact=True).click()
+                if info.value.status != 200:
+                    return f"the {name} heatmap answered {info.value.status}"
+                page.wait_for_function(
+                    "document.querySelectorAll('.leaflet-overlay-pane path').length > 50", timeout=15_000)
+                page.get_by_text(f"{name} Police Department").first.wait_for(timeout=15_000)
+                return None
+            return action
+
         step("phone: map and tiles load on /", open_map)
         step("phone: nothing wider than the screen", fits_phone)
         step("phone: directions card finds a route", find_route)
         step("phone: heatmap draws its hotspots", show_heatmap)
+        step("phone: San Francisco shows its hotspots", switch_city("San Francisco", "san-francisco"))
+        step("phone: San Jose shows its hotspots", switch_city("San Jose", "san-jose"))
         phone.close()
 
         desktop = browser.new_context(**DESKTOP)

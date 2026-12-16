@@ -1,12 +1,12 @@
-"""Load the Oakland walking graph from a small prebuilt file.
+"""Load a city's walking graph from a small prebuilt file.
 
 Downloading the graph from OpenStreetMap takes minutes and needs osmnx,
 geopandas and their large native libraries. The deploy workflow builds the
 graph once with
 
-    python street_graph.py
+    python street_graph.py [city]
 
-and saves it as plain numpy arrays in an uncompressed ``.npz`` file: the
+for each city in cities.py (Oakland without a name) and saves it as plain numpy arrays in an uncompressed ``.npz`` file: the
 nodes with their positions, each street's two ends, length and night
 darkness, its shape in metres for matching crimes, and the line drawn on the
 map, already pointing from its start to its end. Reading that file needs only
@@ -26,7 +26,7 @@ import numpy as np
 GRAPH_PLACE = "Oakland, California, USA"
 NETWORK_TYPE = "walk"
 DEFAULT_GRAPH_PATH = Path(__file__).resolve().parent / "cache" / "oakland_walk.npz"
-PACK_VERSION = 2
+PACK_VERSION = 3
 
 # The arrays a pack file holds, in the order StreetPack takes them.
 PACK_ARRAYS = (
@@ -34,6 +34,16 @@ PACK_ARRAYS = (
     "edge_u", "edge_v", "edge_key", "length", "dark",
     "metric_coords", "metric_offsets", "line_coords", "line_offsets",
 )
+
+# The files for every city ship inside one function with a size limit, so each
+# array is saved in the smallest type that keeps what routing needs. Shapes in
+# metres are good to half a metre, plenty for a risk that fades over 120 m.
+SAVED_TYPES = {
+    "edge_u": np.int32, "edge_v": np.int32, "edge_key": np.int16, "length": np.float32, "dark": np.float32,
+    "metric_coords": np.float32, "metric_offsets": np.int32, "line_offsets": np.int32,
+}
+# Map lines are saved as whole numbers of this many per degree, about 1 cm.
+LINE_UNITS = 1e7
 
 
 @dataclass
@@ -223,6 +233,12 @@ def pack_graph(graph):
     )
 
 
+def _to_saved(name, array):
+    if name == "line_coords":
+        return np.round(np.asarray(array) * LINE_UNITS).astype(np.int32)
+    return np.asarray(array, dtype=SAVED_TYPES[name]) if name in SAVED_TYPES else array
+
+
 def save_pack(pack, path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +248,7 @@ def save_pack(pack, path):
     # uncompressed because reading it is the part a cold start waits for.
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as fh:
-        np.savez(fh, version=np.array(PACK_VERSION), **{name: getattr(pack, name) for name in PACK_ARRAYS})
+        np.savez(fh, version=np.array(PACK_VERSION), **{name: _to_saved(name, getattr(pack, name)) for name in PACK_ARRAYS})
     os.replace(tmp, path)
 
 
@@ -242,11 +258,13 @@ def read_pack(path):
         version = int(data["version"]) if "version" in data.files else None
         if version != PACK_VERSION:
             raise ValueError(f"{path} was built by an older version, rebuild it with python street_graph.py")
-        return StreetPack(**{name: data[name] for name in PACK_ARRAYS})
+        arrays = {name: data[name] for name in PACK_ARRAYS}
+    arrays["line_coords"] = arrays["line_coords"] / LINE_UNITS
+    return StreetPack(**arrays)
 
 
-def build_pack():
-    return pack_graph(download_graph())
+def build_pack(place=GRAPH_PLACE):
+    return pack_graph(download_graph(place))
 
 
 def load_street_graph(path=None, build=build_pack, save=save_pack, read=read_pack, log=print):
@@ -271,9 +289,14 @@ def load_street_graph(path=None, build=build_pack, save=save_pack, read=read_pac
 
 
 def main(argv=None):
+    from cities import city_named
+
     argv = sys.argv[1:] if argv is None else argv
-    path = Path(argv[0]) if argv else graph_path()
-    pack = build_pack()
+    city = city_named(argv[0]) if argv else None
+    if city:
+        path, pack = city.graph_file, build_pack(city.place)
+    else:
+        path, pack = Path(argv[0]) if argv else graph_path(), build_pack()
     save_pack(pack, path)
     size_mb = path.stat().st_size / 1e6
     print(

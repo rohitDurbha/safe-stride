@@ -8,6 +8,7 @@ backend/.env.*
 # The function only needs the backend code and the packed street graph.
 backend/tests/
 backend/crime_rate.csv
+backend/cache/*_crimes.csv
 backend/__pycache__/
 backend/.pytest_cache/
 node_modules/

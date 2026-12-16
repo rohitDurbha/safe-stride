@@ -2,13 +2,13 @@
 
 Live site: https://safe-stride-seven.vercel.app (the React app and, under `/api`, the Flask backend)
 
-SafeStride suggests safer walking routes around Oakland by weighting streets with crime data and community reports. The frontend is a Vite and React app, and the backend is a Flask server that talks to MongoDB and Gemini.
+SafeStride suggests safer walking routes around Oakland, San Francisco and San Jose by weighting streets with crime data and community reports. The frontend is a Vite and React app, and the backend is a Flask server that talks to MongoDB and Gemini.
 
 ## What it does
 
-- Finds a walking route between two Oakland addresses that passes less reported crime than the plain shortest path, while never asking you to walk more than one and a half times as far.
+- Finds a walking route between two addresses in one city that passes less reported crime than the plain shortest path, while never asking you to walk more than one and a half times as far.
 - Scores the walk for the time of day, so a night route leans harder on night time incidents and on streets OpenStreetMap marks as lit.
-- Shows a heatmap of where crime clusters in Oakland, counted over every record in the dataset in block sized cells, together with the newest reports people file in the app.
+- Shows a heatmap of where crime clusters in each city, counted over every record in the dataset in block sized cells, together with the newest reports people file in the app.
 - Lets a signed in user speak or type an incident report, which is classified into an Oakland crime category, added to the map right away and emailed to the emergency contact saved on their account.
 
 ## Project layout
@@ -18,6 +18,8 @@ SafeStride suggests safer walking routes around Oakland by weighting streets wit
 | `src/` | The React app, with the map screen in `src/components/MapScreen.tsx`, API calls in `src/api` and small tested helpers in `src/lib` |
 | `backend/app.py` | The Flask app, which loads the street graph, replays crimes and reports from MongoDB and serves `/safe_path` and `/heatmap_data` |
 | `backend/accounts.py`, `backend/reports.py` | Sign up, log in, profile and incident report routes |
+| `backend/cities.py`, `backend/city_runtime.py` | The covered cities, and loading one when someone first needs it |
+| `backend/city_crimes.py`, `backend/sj_addresses.py` | The daily San Francisco and San Jose police data import, and placing San Jose's block addresses |
 | `backend/report_feed.py` | Brings newly saved reports into the street scores of every running copy of the backend |
 | `backend/routing.py`, `backend/street_graph.py` | Street scoring, the safer route search and the packed Oakland walking graph |
 | `backend/report_classifier.py`, `backend/keyword_classifier.py` | Gemini classification of spoken reports with an offline keyword fallback |
@@ -144,11 +146,33 @@ The routing code lives in `backend/routing.py`. Each crime in the dataset, and e
 
 The cost of walking a street is its length plus 300 m for each unit of risk, and at night streets that OpenStreetMap marks as unlit cost more. A route may be at most 1.5 times as long as the plain shortest path. If the safest route is longer than that, the safety weight is halved until the route fits, so you always get the safest route that is still a sensible walk. The `/safe_path` response includes a `summary` with the distance, the detour compared with the shortest path, and how much less crime the route passes. Add `period=day` or `period=night` to override the time of day. The start is the typed starting point (`source`, or `start_lat` and `start_lon` when a suggestion is picked), and your current location is used only when the starting point is left empty.
 
-Routes only cover Oakland, because that is where the street graph and the crime data are. Each end of a route must be within 500 m of an Oakland street (`MAX_ROUTE_SNAP_M`), and `/safe_path` answers 422 with an `outside_area` of `start` or `end` and a message such as "The starting point is 13.5 km from the nearest Oakland street" when it is not. It also answers 422 when both ends land on the same corner or no walking path joins them. The map shows that message, and when the browser reports a location outside Oakland it keeps the Oakland pin as the start and says why. Before this, a start in another city was quietly moved to the nearest Oakland street and the app drew a route nobody asked for.
+Routes cover Oakland, San Francisco and San Jose, and both ends must be in the same city. Each end must be within 500 m of a street in that city (`MAX_ROUTE_SNAP_M`), and `/safe_path` answers 422 with an `outside_area` of `start` or `end` and a message the map can show when it is not. It also answers 422 when both ends land on the same corner or no walking path joins them. The map shows that message, and when the browser reports a location outside the covered cities it keeps the pin on the map as the start and says why. Before this, a start in another city was quietly moved to the nearest Oakland street and the app drew a route nobody asked for.
 
 Reports are saved in MongoDB and replayed into the graph when the server starts, so they keep counting after a restart. Vercel can run several copies of the backend at once, each with its own street scores, so before a route is answered `backend/report_feed.py` reads the reports saved since the last look (at most every 5 seconds) and adds each one once. A report therefore counts toward everyone's routes within seconds, whichever copy received it. If MongoDB cannot be reached, routes and the crime hotspots keep working from memory, and the reports are picked up when it answers again. `/api/health` says whether the reports are loaded and how many count.
 
 A report carries the position the device gives, and sending waits up to 5 seconds for one that is still coming. When there is none, only the map pin is known, so the report is saved without being drawn or scored, and the email tells the contact that the location is unknown and to call. Reports from outside Oakland are also saved and emailed but kept off the map.
+
+## Where the crime data comes from
+
+| City | Source | Covers | Position |
+| --- | --- | --- | --- |
+| Oakland | Police crime reports in `backend/crime_rate.csv` | January 19 to April 18, 2025, a fixed file | The reported address |
+| San Francisco | [Police Department Incident Reports](https://data.sf.gov/d/wg3w-h783) (PDDL) | The last 90 days, refreshed daily | The nearest street corner, which is how the city protects privacy |
+| San Jose | [Police Calls for Service](https://data.sanjoseca.gov/dataset/police-calls-for-service) (CC0) | The last 90 days, refreshed daily | The middle of the block, or the corner |
+
+The three cities record crime in different ways, so `backend/city_crimes.py` turns San Francisco's and San Jose's records into Oakland's format and crime types. From there the scoring, the routes and the heatmap are the same code for every city.
+
+San Francisco's follow-up and unfounded reports are left out, and an incident with several offences counts once, as the most serious one. San Jose publishes calls instead of crime reports, so only calls about a crime that ended in a report, an arrest or a citation count. Its addresses come without coordinates and are placed with the city's own [address ranges](https://data.sanjoseca.gov/dataset/address-range) and [street corners](https://data.sanjoseca.gov/dataset/street-intersections) (CC BY, City of San Jose). Because the sources differ, compare streets within a city and not one city with another.
+
+The deploy workflow also runs every day to refresh both cities. When a portal is down it keeps the last good data, and the live check fails when either city's newest record is more than 14 days old. San Jose starts a new file every January, and its link has to be added to `SJ_CALLS`.
+
+To run a city locally, build its files once from `backend` (Oakland builds itself on the first start).
+
+```
+python street_graph.py san-francisco
+python city_crimes.py san-francisco
+python crime_index.py san-francisco
+```
 
 ## How reports are classified
 

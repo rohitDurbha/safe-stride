@@ -5,6 +5,8 @@ import pytest
 from shapely.geometry import LineString
 
 import route_request as RR
+from cities import OAKLAND, SAN_FRANCISCO as SF_CITY
+from city_runtime import CityUnavailable
 from routing import SafetyRouter, to_metric_xy
 from street_graph import StreetPack
 
@@ -53,9 +55,20 @@ class Geocoder:
         return SimpleNamespace(latitude=lat, longitude=lon)
 
 
+def only_oakland(pack, router):
+    feed = SimpleNamespace(refresh=lambda: None)
+
+    def runtime_for(city):
+        if city is not OAKLAND:
+            raise CityUnavailable(city.name)
+        return SimpleNamespace(streets=pack, router=router, feed=feed)
+
+    return runtime_for
+
+
 def plan(graph, args, places=None, hour=12, limit=500):
     pack, router = graph
-    return RR.plan_route(args, Geocoder(places or {}), pack, router, hour, snap_limit_m=limit)
+    return RR.plan_route(args, Geocoder(places or {}), only_oakland(pack, router), hour, snap_limit_m=limit)
 
 
 def coords(start, end, **extra):
@@ -79,12 +92,44 @@ def test_a_point_a_little_off_the_street_still_routes(graph):
 
 
 def test_start_in_another_city_is_refused(graph):
-    body, status = plan(graph, coords((SAN_FRANCISCO[1], SAN_FRANCISCO[0]), NODES["B"]))
+    body, status = plan(graph, coords((-121.4944, 38.5816), NODES["B"]))  # Sacramento
     assert status == 422
     assert body["outside_area"] == "start"
-    assert body["distance_m"] > 10_000
-    assert body["error"].startswith("The starting point is 13.")
-    assert "pick a starting point in Oakland" in body["error"]
+    assert "Pick a starting point in Oakland, San Francisco or San Jose" in body["error"]
+
+
+def test_a_start_in_the_box_but_far_from_any_street_is_refused(graph):
+    body, status = plan(graph, coords((-122.2711, 37.8500), NODES["B"]))
+    assert status == 422
+    assert body["outside_area"] == "start"
+    assert body["distance_m"] > 4_000
+    assert body["error"].startswith("The starting point is 4.")
+
+
+def test_a_walk_between_two_cities_is_refused(graph):
+    body, status = plan(graph, coords((SAN_FRANCISCO[1], SAN_FRANCISCO[0]), NODES["B"]))
+    assert status == 422
+    assert "starts in San Francisco and ends in Oakland" in body["error"]
+
+
+def test_a_city_without_its_files_answers_503(graph):
+    body, status = plan(graph, coords((SAN_FRANCISCO[1], SAN_FRANCISCO[0]), (-122.41, 37.78)))
+    assert status == 503
+    assert "San Francisco" in body["error"]
+
+
+def test_typed_addresses_are_looked_up_in_the_city_on_screen():
+    assert RR.search_city({"city": "san-francisco"}) is SF_CITY
+    assert RR.search_city({"start_lat": "37.7793", "start_lon": "-122.4193"}) is SF_CITY
+    assert RR.search_city({"city": "atlantis", "start_lat": "x"}) is OAKLAND
+
+
+def test_covered_needs_a_known_street_nearby(graph):
+    runtime_for = only_oakland(*graph)
+    assert RR.covered(NODES["A"][1], NODES["A"][0], runtime_for)
+    assert not RR.covered(37.85, -122.2711, runtime_for)
+    assert not RR.covered(*SAN_FRANCISCO, runtime_for)
+    assert not RR.covered(40.7, -74.0, runtime_for)
 
 
 def test_destination_geocoded_outside_oakland_is_refused(graph):
@@ -92,7 +137,7 @@ def test_destination_geocoded_outside_oakland_is_refused(graph):
     body, status = plan(graph, args, places={"Berkeley": BERKELEY})
     assert status == 422
     assert body["outside_area"] == "end"
-    assert "destination is 6." in body["error"]
+    assert "destination is 6." in body["error"]  # inside the box, far from a street
 
 
 def test_both_ends_on_the_same_corner(graph):
@@ -125,7 +170,7 @@ def test_geocoder_failure_is_502(graph):
             raise TimeoutError("slow")
 
     pack, router = graph
-    body, status = RR.plan_route({"start_lat": "37.8", "start_lon": "-122.27", "destination": "x"}, Broken(), pack, router, 12)
+    body, status = RR.plan_route({"start_lat": "37.8", "start_lon": "-122.27", "destination": "x"}, Broken(), only_oakland(pack, router), 12)
     assert status == 502
 
 

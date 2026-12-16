@@ -1,18 +1,17 @@
+import { cityAt } from "./cities";
+
 export type LatLon = [number, number];
 
-/** Downtown Oakland, the area the street graph covers. */
+/** Downtown Oakland, where the map starts for someone new. */
 export const DEFAULT_LOCATION: LatLon = [37.8044, -122.2711];
 export const LOCATION_STORAGE_KEY = "safeStride_userLocation";
 
 /**
- * The box the street graph and crime data cover, the same one address
- * suggestions are limited to. The backend refuses routes that start or end
- * outside Oakland, so a location outside this box is never used as a start.
+ * Whether a place is in a city SafeStride covers. The backend refuses routes
+ * that start or end anywhere else, so such a place is never used as a start.
  */
-export const SERVICE_AREA = { south: 37.7, north: 37.9, west: -122.35, east: -122.15 } as const;
-
-export function inServiceArea([lat, lon]: LatLon): boolean {
-  return lat >= SERVICE_AREA.south && lat <= SERVICE_AREA.north && lon >= SERVICE_AREA.west && lon <= SERVICE_AREA.east;
+export function inServiceArea(place: LatLon): boolean {
+  return cityAt(place) !== null;
 }
 
 /** Read a saved [lat, lon] pair, or null when it is missing or malformed. */
@@ -70,8 +69,10 @@ export interface RouteRequest {
   destinationCoords: LatLon | null;
   sourceCoords: LatLon | null;
   userLocation: LatLon | null;
-  /** Force day or night scoring. Leave unset to use the time in Oakland now. */
+  /** Force day or night scoring. Leave unset to use the local time now. */
   period?: "day" | "night" | null;
+  /** The city on screen, where typed addresses are looked up. */
+  city?: string;
 }
 
 /**
@@ -99,5 +100,6 @@ export function routeQuery(req: RouteRequest): URLSearchParams | null {
     params.set("start_lon", String(req.userLocation[1]));
   }
   if (req.period) params.set("period", req.period);
+  if (req.city) params.set("city", req.city);
   return params;
 }
