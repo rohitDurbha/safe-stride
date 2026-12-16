@@ -19,7 +19,7 @@ b=get("https://data.sanjoseca.gov/dataset/c5929f1b-7dbe-445e-83ed-35cca0d3ca8b/r
 sj=list(csv.DictReader(io.StringIO(b.decode("utf-8-sig","replace")))); print("\nSJ",len(b),len(sj)); [print(x) for x in sj[:2]+sj[-3:]]
 def d(r):
     for f in("%m/%d/%Y %I:%M:%S %p","%m/%d/%Y","%Y-%m-%d"):
-        try:return dt.datetime.strptime(r["OFFENSE_DATE"].strip(),f).date().isoformat()
+        try:return dt.datetime.strptime(r["OFFENSE_DATE"].strip().split(" ")[0],f).date().isoformat()
         except ValueError:pass
     return ""
 print("dates",min(filter(None,map(d,sj))),max(map(d,sj)))
