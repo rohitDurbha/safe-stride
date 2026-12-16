@@ -1,0 +1,13 @@
+name: Probe city data
+on:
+  push:
+    branches: [city-data]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 probe/probe.py
