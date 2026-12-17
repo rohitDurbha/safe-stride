@@ -1,11 +1,16 @@
-"""Download recent police data for San Francisco and San Jose.
+"""Download recent police data for every city.
 
-    python city_crimes.py [san-francisco] [san-jose]
+    python city_crimes.py [oakland] [san-francisco] [san-jose]
 
-Neither city publishes the same columns as Oakland, so each record is turned
-into Oakland's format (a crime type from the same list, a local time and a
-point) and everything after that, scoring, routing and the heatmap, is shared.
-Both cover the last 90 days, the span of the Oakland dataset.
+Each city publishes different columns, so every record is turned into one
+format (a crime type from Oakland's list, a local time and a point) and
+everything after that, scoring, routing and the heatmap, is shared. All of
+them cover the last 90 days.
+
+Oakland publishes its crime reports with a position for the block. The same
+case can have a row for each offence and counts once. Its HOMICIDE type is
+mostly unexplained deaths, which are left out with other records that are not
+a crime someone did to another person or their property there.
 
 San Francisco publishes every incident report with a position moved to the
 nearest corner. Follow-up reports and unfounded incidents are left out, and
@@ -32,8 +37,8 @@ import urllib.request
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from cities import SAN_FRANCISCO, SAN_JOSE, city_named
-from routing import local_now, severity
+from cities import OAKLAND, SAN_FRANCISCO, SAN_JOSE, city_named
+from routing import SEVERITY, local_now, severity
 from sj_addresses import AddressBook
 
 DAYS = 90
@@ -44,8 +49,9 @@ MIN_PLACED_SHARE = 0.85
 ADDRESS_BOOK_DAYS = 30
 USER_AGENT = "SafeStride city data import (https://github.com/rohitDurbha/safe-stride)"
 
+OAKLAND_REPORTS = "https://data.oaklandca.gov/resource/ym6k-rx7a.json"
 SF_REPORTS = "https://data.sf.gov/resource/wg3w-h783.json"
-SF_PAGE = 50_000
+PAGE = 50_000
 SJ_CATALOG = "https://data.sanjoseca.gov/dataset/police-calls-for-service"
 # One file per year, listed on the page above. Add next year's when it appears.
 SJ_CALLS = {
@@ -54,6 +60,22 @@ SJ_CALLS = {
 }
 SJ_LAYERS = "https://geo.sanjoseca.gov/server/rest/services/OPN/OPN_OpenDataService/MapServer"
 SJ_RANGES_LAYER, SJ_CORNERS_LAYER = 69, 276
+
+# Oakland types that are not a crime at that place, such as a car found again
+# or a warrant served.
+OAKLAND_LEFT_OUT = {
+    "RECOVERED O/S STOLEN", "RECOVERED VEHICLE - OAKLAND STOLEN", "FELONY WARRANT", "MISDEMEANOR WARRANT",
+    "MISCELLANEOUS TRAFFIC CRIME", "ENVIRONMENTAL CRIME",
+}
+OAKLAND_RENAMED = {"ATTEMPTED RAPE": "FORCIBLE RAPE", "DRUNKENNESS": "DISORDERLY CONDUCT"}
+# Offences that never count, whatever type they are filed under.
+OAKLAND_NOT_CRIMES = ("UNEXPLAINED DEATH", "FAIL UPD", "FAIL TO REG")
+# The OTHER type is mostly paperwork. These words pick out the real crimes.
+OAKLAND_OTHER = (
+    ("KIDNAP", "KIDNAPPING"), ("FALSE IMPRISONMENT", "KIDNAPPING"), ("FIREARM", "WEAPONS"),
+    ("BATTERY", "MISDEMEANOR ASSAULT"), ("STALKING", "THREATS"), ("THREAT", "THREATS"),
+    ("DOMESTIC VIOLENCE", "DOMESTIC VIOLENCE"), ("PROTECTIVE ORDER", "DOMESTIC VIOLENCE"), ("THEFT", "PETTY THEFT"),
+)
 
 # San Francisco category and subcategory to Oakland's crime types. Anything
 # not listed (lost property, warrants, missing people, collisions, permits)
@@ -128,6 +150,36 @@ def fetch(url, timeout=120, waits=(5, 20, 60), sleep=time.sleep):
                 raise
             print(f"{urllib.parse.urlsplit(url).hostname} failed ({exc}), trying again in {wait} s")
             sleep(wait)
+
+
+def oakland_type(row):
+    """The crime type to score one Oakland row as, or None to leave it out."""
+    kind = (row.get("crimetype") or "").strip().upper()
+    words = (row.get("description") or "").upper()
+    if kind in OAKLAND_LEFT_OUT or any(w in words for w in OAKLAND_NOT_CRIMES):
+        return None
+    if kind == "OTHER":
+        return next((real for word, real in OAKLAND_OTHER if word in words), None)
+    kind = OAKLAND_RENAMED.get(kind, kind)
+    return kind if kind in SEVERITY else None
+
+
+def oakland_crimes(rows):
+    """One crime per case, the most serious offence in it."""
+    worst = {}
+    for row in rows:
+        kind = oakland_type(row)
+        try:
+            lon, lat = (float(n) for n in row["location_1"]["coordinates"])
+            when = datetime.fromisoformat(row["datetime"]).replace(tzinfo=None)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if kind is None or not OAKLAND.contains(lat, lon):
+            continue
+        key = row.get("casenumber") or (kind, when, lon, lat)
+        if key not in worst or severity(kind) > severity(worst[key]["CRIMETYPE"]):
+            worst[key] = _crime(kind, when, lon, lat)
+    return list(worst.values())
 
 
 def sf_type(row):
@@ -209,20 +261,31 @@ def sj_crimes(rows, book, since):
     return crimes, lost
 
 
-def fetch_sf(now, get=fetch):
+def recent_rows(url, select, when, now, get):
+    """Every row of a Socrata dataset from the last DAYS days, page by page."""
     since = (now - timedelta(days=DAYS)).strftime("%Y-%m-%dT00:00:00")
     rows = []
     while True:
         query = urllib.parse.urlencode({
-            "$select": "row_id,incident_id,incident_datetime,report_type_description,incident_category,"
-                       "incident_subcategory,incident_description,resolution,latitude,longitude",
-            "$where": f"incident_datetime >= '{since}'", "$order": "row_id",
-            "$limit": SF_PAGE, "$offset": len(rows),
+            "$select": select, "$where": f"{when} >= '{since}'", "$order": ":id",
+            "$limit": PAGE, "$offset": len(rows),
         })
-        page = json.loads(get(f"{SF_REPORTS}?{query}"))
+        page = json.loads(get(f"{url}?{query}"))
         rows += page
-        if len(page) < SF_PAGE:
-            return sf_crimes(rows)
+        if len(page) < PAGE:
+            return rows
+
+
+def fetch_oakland(now, get=fetch):
+    return oakland_crimes(recent_rows(
+        OAKLAND_REPORTS, "crimetype,datetime,casenumber,description,location_1", "datetime", now, get))
+
+
+def fetch_sf(now, get=fetch):
+    return sf_crimes(recent_rows(
+        SF_REPORTS, "row_id,incident_id,incident_datetime,report_type_description,incident_category,"
+                    "incident_subcategory,incident_description,resolution,latitude,longitude",
+        "incident_datetime", now, get))
 
 
 def layer_rows(layer, fields, geometry, get=fetch):
@@ -299,7 +362,7 @@ def fetch_sj(now, get=fetch):
     return crimes
 
 
-FETCHERS = {SAN_FRANCISCO.key: fetch_sf, SAN_JOSE.key: fetch_sj}
+FETCHERS = {OAKLAND.key: fetch_oakland, SAN_FRANCISCO.key: fetch_sf, SAN_JOSE.key: fetch_sj}
 
 
 def save_crimes(crimes, path):

@@ -156,15 +156,17 @@ A report carries the position the device gives, and sending waits up to 5 second
 
 | City | Source | Covers | Position |
 | --- | --- | --- | --- |
-| Oakland | Police crime reports in `backend/crime_rate.csv` | January 19 to April 18, 2025, a fixed file | The reported address |
+| Oakland | [CrimeWatch Maps Past 90-Days](https://data.oaklandca.gov/Public-Safety/CrimeWatch-Maps-Past-90-Days/ym6k-rx7a) | The last 90 days, refreshed daily | The block |
 | San Francisco | [Police Department Incident Reports](https://data.sf.gov/d/wg3w-h783) (PDDL) | The last 90 days, refreshed daily | The nearest street corner, which is how the city protects privacy |
 | San Jose | [Police Calls for Service](https://data.sanjoseca.gov/dataset/police-calls-for-service) (CC0) | The last 90 days, refreshed daily | The middle of the block, or the corner |
 
-The three cities record crime in different ways, so `backend/city_crimes.py` turns San Francisco's and San Jose's records into Oakland's format and crime types. From there the scoring, the routes and the heatmap are the same code for every city.
+The three cities record crime in different ways, so `backend/city_crimes.py` turns every record into one format with Oakland's crime types. From there the scoring, the routes and the heatmap are the same code for every city.
+
+Oakland files unexplained deaths under its homicide type, about nine in ten of those rows, so they are left out, as are recovered cars, warrants and other paperwork, and a case with several offences counts once. Oakland says a month can take up to 90 days to be complete, so its newest weeks are a little low. `backend/crime_rate.csv` is an older copy of the same data that tests and a first local start use.
 
 San Francisco's follow-up and unfounded reports are left out, and an incident with several offences counts once, as the most serious one. San Jose publishes calls instead of crime reports, so only calls about a crime that ended in a report, an arrest or a citation count. Its addresses come without coordinates and are placed with the city's own [address ranges](https://data.sanjoseca.gov/dataset/address-range) and [street corners](https://data.sanjoseca.gov/dataset/street-intersections) (CC BY, City of San Jose). Because the sources differ, compare streets within a city and not one city with another.
 
-The deploy workflow also runs every day to refresh both cities. When a portal is down it keeps the last good data, and the live check fails when either city's newest record is more than 14 days old. San Jose starts a new file every January, and its link has to be added to `SJ_CALLS`.
+The deploy workflow also runs every day to refresh every city. When a portal is down it keeps the last good data, and the live check fails when any city's newest record is more than 14 days old. San Jose starts a new file every January, and its link has to be added to `SJ_CALLS`.
 
 To run a city locally, build its files once from `backend` (Oakland builds itself on the first start).
 

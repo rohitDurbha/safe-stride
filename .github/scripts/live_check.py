@@ -27,7 +27,7 @@ ROUTE_QUERY = "start_lat=37.8044&start_lon=-122.2712&end_lat=37.8100&end_lon=-12
 OUTSIDE_ROUTE_QUERY = "start_lat=38.5816&start_lon=-121.4944&end_lat=37.8100&end_lon=-122.2620&period=day"
 
 
-# Both cities publish within a few days. Two weeks means something broke.
+# Every city publishes within a few days. Two weeks means something broke.
 MAX_DATA_AGE_DAYS = 14
 
 
@@ -225,10 +225,10 @@ CITY_ROUTES = {
 
 
 def fresh_data(resp: Response) -> str | None:
-    """Both daily feeds must be there and still be moving."""
+    """Every daily feed must be there and still be moving."""
     data = resp.json()
     cities = {c.get("key"): c for c in data} if isinstance(data, list) else {}
-    for key, (name, _) in CITY_ROUTES.items():
+    for key, name in {"oakland": "Oakland", **{k: n for k, (n, _) in CITY_ROUTES.items()}}.items():
         last = cities.get(key, {}).get("last_day")
         if not last:
             return f"{name} has no crime data"

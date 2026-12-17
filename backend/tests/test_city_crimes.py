@@ -1,11 +1,11 @@
-"""Turning San Francisco's and San Jose's police records into Oakland's format."""
+"""Turning each city's police records into one format."""
 import json
 from datetime import datetime, timedelta
 
 import pytest
 
 import city_crimes as CC
-from cities import SAN_FRANCISCO, SAN_JOSE
+from cities import OAKLAND, SAN_FRANCISCO, SAN_JOSE
 from report_classifier import CRIME_CATEGORIES
 from routing import SEVERITY, crimes_from_records
 from sj_addresses import AddressBook, street_key
@@ -23,7 +23,7 @@ def sf_row(**changes):
 
 
 def test_every_mapped_type_is_one_the_scoring_knows():
-    for kind in {*CC.SF_SUBCATEGORIES.values(), *CC.SJ_CALL_TYPES.values()}:
+    for kind in {*(k for _, k in CC.OAKLAND_OTHER), *CC.OAKLAND_RENAMED.values(), *CC.SF_SUBCATEGORIES.values(), *CC.SJ_CALL_TYPES.values()}:
         assert kind in SEVERITY, kind
         assert kind in CRIME_CATEGORIES, kind
 
@@ -234,3 +234,53 @@ def test_downloads_are_tried_again_but_a_wrong_address_is_not(monkeypatch):
     answers[:] = [urllib.error.HTTPError("u", 404, "gone", {}, None)]
     with pytest.raises(urllib.error.HTTPError):
         CC.fetch("https://example.test/x", sleep=waits.append)
+
+
+def oakland_row(**changes):
+    return {"crimetype": "ROBBERY", "datetime": "2026-12-12T21:00:00.000", "casenumber": "26-052412",
+            "description": "ROBBERY-FIREARM",
+            "location_1": {"type": "Point", "coordinates": [-122.27045, 37.80609]}, **changes}
+
+
+def test_an_oakland_case_counts_once_as_its_most_serious_offence():
+    crimes = CC.oakland_crimes([oakland_row(crimetype="VANDALISM", description="VANDALISM"), oakland_row(), oakland_row()])
+    assert crimes == [{"CRIMETYPE": "ROBBERY", "DATETIME": "12/12/2026 09:00:00 PM",
+                       "Location": "POINT (-122.270450 37.806090)"}]
+
+
+@pytest.mark.parametrize("changes", [
+    {"crimetype": "HOMICIDE", "description": "SC UNEXPLAINED DEATH"},
+    {"crimetype": "OTHER SEX OFFENSES", "description": "FEL-SEX OFFENDER FAIL UPDATE ANNUAL REG"},
+    {"crimetype": "RECOVERED O/S STOLEN", "description": "VEHICLE THEFT - AUTO"},
+    {"crimetype": "OTHER", "description": "VIOLATION CUSTODY DECREE"},
+    {"crimetype": "RUNAWAY", "description": "RUNAWAY JUVENILE"},
+    {"location_1": None},
+    {"location_1": {"coordinates": [-122.42, 37.77]}},  # San Francisco
+])
+def test_oakland_records_that_are_not_a_crime_there_are_left_out(changes):
+    assert CC.oakland_crimes([oakland_row(**changes)]) == []
+
+
+@pytest.mark.parametrize("crimetype, words, kind", [
+    ("HOMICIDE", "MURDER", "HOMICIDE"),
+    ("OTHER", "KIDNAPPING", "KIDNAPPING"),
+    ("OTHER", "WILLFUL DISCHARGE FIREARM IN NEGLIGENT MANNER", "WEAPONS"),
+    ("OTHER", "VIOLATE COURT ORDER TO PREVENT DOMESTIC VIOLENCE", "DOMESTIC VIOLENCE"),
+    ("ATTEMPTED RAPE", "ASSAULT TO COMMIT RAPE", "FORCIBLE RAPE"),
+])
+def test_oakland_types(crimetype, words, kind):
+    assert CC.oakland_type({"crimetype": crimetype, "description": words}) == kind
+
+
+def test_oaklands_feed_is_asked_for_the_last_ninety_days_page_by_page(monkeypatch):
+    monkeypatch.setattr(CC, "PAGE", 2)
+    asked = []
+
+    def get(url):
+        asked.append(url)
+        rows = [oakland_row(casenumber=str(len(asked) * 10 + i)) for i in range(2 if len(asked) == 1 else 1)]
+        return json.dumps(rows).encode()
+
+    assert len(CC.fetch_oakland(NOW, get)) == 3
+    assert "2026-09-16" in asked[0] and "offset=2" in asked[1]
+    assert CC.FETCHERS[OAKLAND.key] is CC.fetch_oakland
