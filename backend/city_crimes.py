@@ -29,6 +29,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -52,8 +53,9 @@ USER_AGENT = "SafeStride city data import (https://github.com/rohitDurbha/safe-s
 OAKLAND_REPORTS = "https://data.oaklandca.gov/resource/ym6k-rx7a.json"
 SF_REPORTS = "https://data.sf.gov/resource/wg3w-h783.json"
 PAGE = 50_000
-SJ_CATALOG = "https://data.sanjoseca.gov/dataset/police-calls-for-service"
-# One file per year, listed on the page above. Add next year's when it appears.
+# One file per year. The catalog lists them all, so next year's is found without
+# a code change. The links below are only for a day when the catalog is down.
+SJ_FILES = "https://data.sanjoseca.gov/api/3/action/package_show?id=police-calls-for-service"
 SJ_CALLS = {
     2025: "https://data.sanjoseca.gov/dataset/c5929f1b-7dbe-445e-83ed-35cca0d3ca8b/resource/0bc5ea69-fcc7-4998-ab6c-70c3a0df778b/download/policecalls2025.csv",
     2026: "https://data.sanjoseca.gov/dataset/c5929f1b-7dbe-445e-83ed-35cca0d3ca8b/resource/dc0ec99c-0c6b-45fb-b1ec-faf072fe4833/download/policecalls2026.csv",
@@ -342,15 +344,45 @@ def fetch_addresses(get=fetch):
     return segments, corners
 
 
+def sj_links(get=fetch):
+    """The download link of each year's police calls, from the city's catalog."""
+    reply = json.loads(get(SJ_FILES))
+    try:
+        files = [(f["name"], f["format"], f["url"]) for f in reply["result"]["resources"]]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"the catalog answered {str(reply)[:200]}") from exc
+    host = urllib.parse.urlsplit(SJ_FILES).netloc
+    links = {}
+    for name, kind, url in files:
+        year = re.fullmatch(r"Police Calls (20\d\d)", (name or "").strip(), re.IGNORECASE)
+        parts = urllib.parse.urlsplit(url or "")
+        if year and (kind or "").upper() == "CSV" and (parts.scheme, parts.netloc) == ("https", host):
+            links[int(year[1])] = url
+    if not links:
+        raise ValueError("the catalog lists no police call files")
+    return links
+
+
 def fetch_sj(now, get=fetch):
     since = now - timedelta(days=DAYS)
+    years = range(since.year, now.year + 1)
+    try:
+        links = sj_links(get)
+    except (OSError, ValueError) as exc:
+        links = SJ_CALLS
+        unknown = [year for year in years if year not in links]
+        if unknown:
+            # Going on without this year would replace newer data with older.
+            raise ValueError(f"no link for San Jose's {unknown[0]} police calls, because {exc}") from exc
+        print(f"::warning::Could not read San Jose's list of files, using the known links: {exc}")
     rows = []
-    for year in range(since.year, now.year + 1):
-        if year not in SJ_CALLS:
-            # The last file still covers the old year, so use what there is.
-            print(f"::warning::San Jose's {year} police calls need their download link from {SJ_CATALOG} in city_crimes.py")
+    for year in years:
+        if year not in links:
+            # Normal for the first days of January. If it lasts, the live
+            # check fails once the newest crime is two weeks old.
+            print(f"::warning::San Jose has not published its {year} police calls yet")
             continue
-        text = get(SJ_CALLS[year]).decode("utf-8-sig", "replace")
+        text = get(links[year]).decode("utf-8-sig", "replace")
         rows += csv.DictReader(io.StringIO(text))
     crimes, lost = sj_crimes(rows, load_address_book(get), since)
     missing = sum(lost.values())

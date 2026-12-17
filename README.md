@@ -166,7 +166,7 @@ Oakland files unexplained deaths under its homicide type, about nine in ten of t
 
 San Francisco's follow-up and unfounded reports are left out, and an incident with several offences counts once, as the most serious one. San Jose publishes calls instead of crime reports, so only calls about a crime that ended in a report, an arrest or a citation count. Its addresses come without coordinates and are placed with the city's own [address ranges](https://data.sanjoseca.gov/dataset/address-range) and [street corners](https://data.sanjoseca.gov/dataset/street-intersections) (CC BY, City of San Jose). Because the sources differ, compare streets within a city and not one city with another.
 
-The deploy workflow also runs every day to refresh every city. When a portal is down it keeps the last good data, and the live check fails when any city's newest record is more than 14 days old. San Jose starts a new file every January, and its link has to be added to `SJ_CALLS`.
+The deploy workflow also runs every day to refresh every city. When a portal is down it keeps the last good data, and the live check fails when any city's newest record is more than 14 days old. San Jose starts a new file every January, which the import finds by itself in the city's catalog.
 
 To run a city locally, build its files once from `backend` (Oakland builds itself on the first start).
 

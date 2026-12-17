@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 import city_crimes as CC
-from cities import OAKLAND, SAN_FRANCISCO, SAN_JOSE
+from cities import OAKLAND, SAN_FRANCISCO
 from report_classifier import CRIME_CATEGORIES
 from routing import SEVERITY, crimes_from_records
 from sj_addresses import AddressBook, street_key
@@ -178,14 +178,69 @@ def test_a_failed_refresh_keeps_the_last_good_file(tmp_path, capsys):
     assert "::warning::" in capsys.readouterr().out
 
 
-def test_a_new_year_without_a_download_link_warns_instead_of_failing(monkeypatch, capsys):
+SJ_HEADER = "EID,CALLTYPE_CODE,FINAL_DISPO_CODE,OFFENSE_DATE,OFFENSE_TIME,ADDRESS\n"
+
+
+def sj_link(year):
+    return f"https://data.sanjoseca.gov/api/public/catalog/resources/id-{year}/download?format=csv"
+
+
+def sj_portal(years, catalog_up=True):
+    """A stand in for San Jose's portal, with one robbery in each year's file."""
+    asked = []
+
+    def get(url):
+        asked.append(url)
+        if url == CC.SJ_FILES:
+            if not catalog_up:
+                raise TimeoutError("catalog is down")
+            files = [{"name": f"Police Calls {y}", "format": "CSV", "url": sj_link(y)} for y in years]
+            return json.dumps({"success": True, "result": {"resources": files}}).encode()
+        day = "2027-01-01" if "2027" in url else "2026-12-30"
+        return f"{SJ_HEADER}{url},211,R,{day} 00:00:00,10:00:00,[300]-[400] E SANTA CLARA ST\n".encode()
+
+    return get, asked
+
+
+def test_a_new_years_file_is_found_in_the_catalog(monkeypatch, capsys):
     monkeypatch.setattr(CC, "load_address_book", lambda get: BOOK)
-    text = "EID,CALLTYPE_CODE,FINAL_DISPO_CODE,OFFENSE_DATE,OFFENSE_TIME,ADDRESS\n" \
-           "1,211,R,2026-12-30 00:00:00,10:00:00,[300]-[400] E SANTA CLARA ST\n"
-    crimes = CC.fetch_sj(datetime(2027, 1, 2), get=lambda url: text.encode())
-    assert len(crimes) == 1
-    assert "2027 police calls need their download link" in capsys.readouterr().out
-    assert SAN_JOSE.contains(37.34, -121.885)
+    get, asked = sj_portal([2024, 2025, 2026, 2027])
+    crimes = CC.fetch_sj(datetime(2027, 1, 2), get=get)
+    assert asked == [CC.SJ_FILES, sj_link(2026), sj_link(2027)]
+    assert [c["DATETIME"][:10] for c in crimes] == ["12/30/2026", "01/01/2027"]
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_the_old_year_is_enough_until_the_new_file_is_published(monkeypatch, capsys):
+    monkeypatch.setattr(CC, "load_address_book", lambda get: BOOK)
+    assert len(CC.fetch_sj(datetime(2027, 1, 2), get=sj_portal([2025, 2026])[0])) == 1
+    assert "has not published its 2027 police calls yet" in capsys.readouterr().out
+
+
+def test_without_the_catalog_the_known_links_are_used(monkeypatch, capsys):
+    monkeypatch.setattr(CC, "load_address_book", lambda get: BOOK)
+    get, asked = sj_portal([], catalog_up=False)
+    assert len(CC.fetch_sj(NOW, get=get)) == 1
+    assert asked == [CC.SJ_FILES, CC.SJ_CALLS[2026]]
+    assert "::warning::Could not read San Jose's list of files" in capsys.readouterr().out
+
+
+def test_without_the_catalog_a_year_with_no_known_link_keeps_the_last_file(monkeypatch):
+    # Saving only the old year would throw away January's crimes.
+    monkeypatch.setattr(CC, "load_address_book", lambda get: BOOK)
+    with pytest.raises(ValueError, match="2027"):
+        CC.fetch_sj(datetime(2027, 2, 2), get=sj_portal([], catalog_up=False)[0])
+
+
+@pytest.mark.parametrize("reply", [
+    b"<html>maintenance</html>", b"[]", b'{"success": false}', b'{"result": {"resources": null}}',
+    b'{"result": {"resources": []}}',
+    b'{"result": {"resources": [{"name": "Police Calls 2026", "format": "CSV", "url": "https://example.test/x.csv"}]}}',
+    b'{"result": {"resources": [{"name": "Field guide 2026", "format": "PDF", "url": "https://data.sanjoseca.gov/x.pdf"}]}}',
+])
+def test_a_catalog_with_no_usable_files_is_an_error(reply):
+    with pytest.raises(ValueError):
+        CC.sj_links(lambda url: reply)
 
 
 def test_san_joses_streets_are_kept_for_a_month_and_survive_an_outage(tmp_path, capsys):
