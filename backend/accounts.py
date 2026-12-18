@@ -140,11 +140,13 @@ def public_profile(user):
     }
 
 
-def create_accounts_blueprint(users, signer, send_email, limiter=None):
+def create_accounts_blueprint(users, signer, send_email, limiter=None, reports=None):
     """Build the blueprint.
 
     limiter counts sign ups per address, failed logins and the emails sent
     to each contact (see rate_limit.py). Without one nothing is limited.
+    reports is the incident reports collection, so deleting an account also
+    deletes every report it filed.
     """
     limiter = limiter or NoLimits()
     bp = Blueprint("accounts", __name__)
@@ -254,5 +256,33 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None):
             {"$set": {"email": email, "emergency_contact": contact}},
         )
         return jsonify({"message": "Profile updated successfully"})
+
+    @bp.route("/delete_account", methods=["POST"])
+    def delete_account():
+        """Delete the signed in account and every report it filed.
+
+        The password is asked for again, so a token left on a shared phone
+        cannot wipe the account, and wrong guesses count as failed logins.
+        """
+        user, error = current_user(users, signer)
+        if error:
+            return error
+        password = json_body().get("password")
+        if not isinstance(password, str) or not password:
+            return bad_request("Enter your password to delete your account.")
+
+        key = ("login:" + normal_email(user.get("email")), login_failure_windows())
+        wait = limiter.blocked(*key)
+        if wait:
+            return too_many(f"Too many wrong passwords. Try again in {wait_words(wait)}.", wait)
+        if not check_password(password, user.get("password_hash")):
+            limiter.add(*key)
+            return unauthorized("Wrong password")
+
+        # Reports go first, so a failure part way never leaves reports that
+        # point at an account nobody can sign in to any more.
+        removed = reports.delete_many({"user_id": user["_id"]}).deleted_count if reports is not None else 0
+        users.delete_one({"_id": user["_id"]})
+        return jsonify({"deleted": True, "reports_deleted": removed})
 
     return bp

@@ -211,6 +211,7 @@ CHECKS = [
           headers={"Authorization": "Bearer not-a-real-token"}),
     Check("profile update without a token", "PUT", "/api/update_profile", (401,), body={}),
     Check("incident report without a token", "POST", "/api/report_audio", (401,), body={}),
+    Check("account deletion without a token", "POST", "/api/delete_account", (401,), body={}),
     Check("unauthenticated add_user route is gone", "POST", "/api/add_user", (404, 405), body={}),
     Check("full crimes dump is gone", "GET", "/api/crimes", (404,)),
 ]

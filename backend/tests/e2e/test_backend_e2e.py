@@ -230,6 +230,29 @@ def test_sign_up_log_in_and_update_the_profile(client, db, account):
     assert taken.status_code == 409
 
 
+def test_deleting_an_account_removes_its_reports_from_the_database_and_the_map(client, db, account):
+    spot = {"lat": 37.8071, "lon": -122.2667}
+    resp = client.post("/api/report_audio", headers=auth(account["token"]),
+                       json={"transcript": "Someone pulled a gun and took my phone", **spot})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    user_id = db.users.find_one({"email": account["email"]})["_id"]
+
+    wrong = client.post("/api/delete_account", headers=auth(account["token"]), json={"password": "not it"})
+    assert wrong.status_code == 401
+    assert db.users.count_documents({"_id": user_id}) == 1
+
+    resp = client.post("/api/delete_account", headers=auth(account["token"]),
+                       json={"password": account["password"]})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert resp.get_json() == {"deleted": True, "reports_deleted": 1}
+    assert db.users.count_documents({"_id": user_id}) == 0
+    assert db.incident_reports.count_documents({"user_id": user_id}) == 0
+    assert client.get("/api/me", headers=auth(account["token"])).status_code == 401
+
+    points = client.get("/api/heatmap_data").get_json()
+    assert not any(p["geometry"]["coordinates"] == [spot["lon"], spot["lat"]] for p in points)
+
+
 def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, account):
     resp = client.post(
         "/api/report_audio",

@@ -1,4 +1,5 @@
 import { TOKEN_STORAGE_KEY, apiUrl, jsonHeaders } from "@/lib/api";
+import { ApiError } from "@/lib/authErrors";
 import { STORED_USER_KEY, StoredUser } from "@/lib/storedUser";
 
 type SessionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -94,4 +95,35 @@ export async function renewSession(
   const profile = toStoredUser(data);
   saveSession(typeof data.token === "string" && data.token ? data.token : token, profile, storage);
   return profile;
+}
+
+/**
+ * Delete the signed in account and every report it filed, after the server
+ * checks the password again. Signs out on this device once it is gone.
+ *
+ * Returns how many reports were deleted. Throws an ApiError with the
+ * server's message for a wrong password, a lockout or a run out sign in.
+ */
+export async function deleteAccount(
+  token: string,
+  password: string,
+  fetcher: typeof fetch = (i, o) => fetch(i, o),
+  storage = defaultStorage(),
+): Promise<number> {
+  const res = await fetcher(apiUrl("/delete_account"), {
+    method: "POST",
+    headers: jsonHeaders(token),
+    body: JSON.stringify({ password }),
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = await res.json();
+  } catch {
+    // An empty or broken body still has a status to go on.
+  }
+  if (!res.ok) {
+    throw new ApiError(typeof data.error === "string" ? data.error : "Could not delete the account", res.status);
+  }
+  clearSession(storage);
+  return typeof data.reports_deleted === "number" ? data.reports_deleted : 0;
 }

@@ -46,6 +46,19 @@ class FakeCollection:
                 doc.update(update["$set"])
                 return
 
+    def delete_many(self, query):
+        kept = [d for d in self.docs if not self._matches(d, query)]
+        removed = len(self.docs) - len(kept)
+        self.docs = kept
+        return SimpleNamespace(deleted_count=removed)
+
+    def delete_one(self, query):
+        for i, doc in enumerate(self.docs):
+            if self._matches(doc, query):
+                del self.docs[i]
+                return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
+
 
 def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon: True):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
@@ -57,7 +70,8 @@ def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon
         return bool(to) and delivers
 
     app = Flask(__name__)
-    app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email, limiter=limiter))
+    app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email, limiter=limiter,
+                                                     reports=db.incident_reports))
     app.register_blueprint(create_reports_blueprint(
         db, signer,
         classify=lambda text: "ASSAULT",
@@ -543,3 +557,59 @@ def test_successful_logins_are_never_counted():
     sign_up(env.client)
     right = {"email": "ana@example.com", "password": "pw-123456"}
     assert all(env.client.post("/login", json=right).status_code == 200 for _ in range(15))
+
+
+# Deleting an account.
+
+def delete_account(env, token, password="pw-123456"):
+    return env.client.post("/delete_account", headers=auth(token), json={"password": password})
+
+
+def test_deleting_an_account_removes_it_and_only_its_own_reports(env):
+    ana = sign_up(env.client).get_json()["token"]
+    ben = sign_up(env.client, email="ben@example.com", contact_email="lee@example.com").get_json()["token"]
+    report(env, ana)
+    report(env, ana)
+    report(env, ben)
+
+    res = delete_account(env, ana)
+    assert res.status_code == 200
+    assert res.get_json() == {"deleted": True, "reports_deleted": 2}
+    assert env.db.users.find_one({"email": "ana@example.com"}) is None
+    assert env.db.users.find_one({"email": "ben@example.com"}) is not None
+    assert len(env.db.incident_reports.docs) == 1
+
+    # The old token no longer works and the email can sign in nowhere.
+    assert env.client.get("/me", headers=auth(ana)).status_code == 401
+    assert env.client.post("/login", json={"email": "ana@example.com", "password": "pw-123456"}).status_code == 401
+    # The address is free to sign up again.
+    assert sign_up(env.client).status_code == 200
+
+
+def test_deleting_an_account_needs_a_token_and_the_right_password(env):
+    token = sign_up(env.client).get_json()["token"]
+    report(env, token)
+
+    assert env.client.post("/delete_account", json={"password": "pw-123456"}).status_code == 401
+    res = env.client.post("/delete_account", headers=auth(token), json={})
+    assert res.status_code == 400
+    assert "password" in res.get_json()["error"]
+    assert delete_account(env, token, password="not-my-password").status_code == 401
+    assert env.client.post("/delete_account", headers=auth(token), data="nonsense").status_code == 400
+
+    assert env.db.users.find_one({"email": "ana@example.com"}) is not None
+    assert len(env.db.incident_reports.docs) == 1
+
+
+def test_wrong_passwords_on_delete_count_as_failed_sign_ins():
+    env = limited_env()
+    token = sign_up(env.client).get_json()["token"]
+    for _ in range(10):
+        assert delete_account(env, token, password="guess").status_code == 401
+
+    res = delete_account(env, token)
+    assert res.status_code == 429
+    assert "Try again" in res.get_json()["error"]
+    # Login is locked too, since they share one counter.
+    assert env.client.post("/login", json={"email": "ana@example.com", "password": "pw-123456"}).status_code == 429
+    assert env.db.users.find_one({"email": "ana@example.com"}) is not None

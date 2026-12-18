@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ArrowLeft, Check, Loader2, LogOut } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, LogOut, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/hooks/use-toast';
@@ -8,7 +8,7 @@ import { updateUserProfile } from '@/api/auth';
 import { readToken } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { ApiError } from '@/lib/authErrors';
-import { clearSession, displayName, initials, renewSession } from '@/lib/session';
+import { clearSession, deleteAccount, displayName, initials, renewSession } from '@/lib/session';
 import { readStoredUser } from '@/lib/storedUser';
 
 const Profile = () => {
@@ -19,6 +19,9 @@ const Profile = () => {
   const [contactEmail, setContactEmail] = useState(user?.emergency_contact?.email || '');
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Check the sign in and load the saved account, so the form never shows
   // details that are out of date or lets someone edit after it ran out.
@@ -76,6 +79,38 @@ const Profile = () => {
     }
   };
 
+  const handleDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = readToken();
+    if (!token) {
+      navigate('/login');
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      const reports = await deleteAccount(token, deletePassword);
+      toast({
+        title: 'Account deleted',
+        description: reports === 1 ? 'Your account and your 1 report are gone.' : `Your account and your ${reports} reports are gone.`,
+      });
+      navigate('/login', { replace: true });
+    } catch (error) {
+      const message = errorMessage(error, 'Could not delete the account');
+      toast({
+        variant: 'destructive',
+        title: 'Not deleted',
+        description: message === 'Failed to fetch' ? 'Cannot reach SafeStride right now.' : message,
+      });
+      // A sign in that ran out cannot be fixed with the password here.
+      if (error instanceof ApiError && error.status === 401 && message !== 'Wrong password') {
+        clearSession();
+        navigate('/login');
+      }
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <main className="min-h-[100dvh] bg-background pt-safe">
       <header className="sticky top-0 z-10 border-b border-border/70 bg-background/95 md:bg-background/80 md:backdrop-blur-xl">
@@ -128,6 +163,48 @@ const Profile = () => {
         >
           <LogOut /> Sign out
         </Button>
+
+        <section className="mt-10 space-y-4 rounded-[24px] border border-destructive/40 p-5">
+          <div>
+            <h2 className="text-[15px] font-semibold">Delete account</h2>
+            <p className="mt-1 text-[13px] leading-snug text-muted-foreground">
+              This deletes your account, your emergency contact and every report you filed, and it cannot be undone.
+            </p>
+          </div>
+          {confirmingDelete ? (
+            <form onSubmit={handleDelete} className="space-y-4">
+              <Field label="Password" htmlFor="deletePassword">
+                <Input
+                  id="deletePassword"
+                  type="password"
+                  autoComplete="current-password"
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  required
+                />
+              </Field>
+              <div className="flex gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => { setConfirmingDelete(false); setDeletePassword(''); }}
+                  disabled={isDeleting}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="destructive" className="flex-1" disabled={isDeleting || !deletePassword}>
+                  {isDeleting ? <Loader2 className="animate-spin" /> : <Trash2 />}
+                  {isDeleting ? 'Deleting' : 'Delete for good'}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <Button variant="outline" className="w-full text-destructive" onClick={() => setConfirmingDelete(true)}>
+              <Trash2 /> Delete account
+            </Button>
+          )}
+        </section>
       </div>
     </main>
   );

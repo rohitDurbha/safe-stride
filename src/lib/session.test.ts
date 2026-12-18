@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TOKEN_STORAGE_KEY } from "./api";
 import { STORED_USER_KEY } from "./storedUser";
-import { clearSession, displayName, fetchProfile, initials, renewSession, saveSession } from "./session";
+import { clearSession, deleteAccount, displayName, fetchProfile, initials, renewSession, saveSession } from "./session";
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -103,5 +103,37 @@ describe("renewSession", () => {
     const down = (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch;
     await expect(renewSession("old", down, storage)).rejects.toThrow();
     expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("old");
+  });
+});
+
+describe("deleteAccount", () => {
+  it("sends the password with the token and signs out once the account is gone", async () => {
+    const storage = memoryStorage();
+    saveSession("tok", { email: "a@b.c" }, storage);
+    const calls: [string, RequestInit | undefined][] = [];
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push([url, init]);
+      return new Response(JSON.stringify({ deleted: true, reports_deleted: 3 }));
+    }) as unknown as typeof fetch;
+
+    expect(await deleteAccount("tok", "secret pw", fetcher, storage)).toBe(3);
+    const [url, init] = calls[0];
+    expect(url).toMatch(/\/delete_account$/);
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ password: "secret pw" });
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("keeps the session and passes on the server's message when it refuses", async () => {
+    const storage = memoryStorage();
+    saveSession("tok", { email: "a@b.c" }, storage);
+    const wrong = (async () => new Response(JSON.stringify({ error: "Wrong password" }), { status: 401 })) as unknown as typeof fetch;
+    await expect(deleteAccount("tok", "nope", wrong, storage)).rejects.toMatchObject({ message: "Wrong password", status: 401 });
+    expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("tok");
+
+    const broken = (async () => new Response("<html>", { status: 500 })) as unknown as typeof fetch;
+    await expect(deleteAccount("tok", "pw", broken, storage)).rejects.toMatchObject({ status: 500 });
+    expect(storage.data.get(TOKEN_STORAGE_KEY)).toBe("tok");
   });
 });

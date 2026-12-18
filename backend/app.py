@@ -120,7 +120,8 @@ signer = TokenSigner(get_secret_key(), get_jwt_expiration())
 # One set of counters for every running copy of the function, so reports,
 # alert emails, sign ups and failed logins stay capped site wide.
 limiter = RateLimiter(mongo.db.api_usage)
-app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email, limiter=limiter))
+app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email, limiter=limiter,
+                                                 reports=mongo.db.incident_reports))
 
 
 # Every running copy of the function shares one Gemini allowance through
