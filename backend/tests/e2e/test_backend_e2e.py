@@ -345,6 +345,7 @@ def test_deleting_an_account_takes_its_reports_off_the_next_route(client, db, ac
 
 
 def test_a_report_filed_here_counts_in_the_very_next_route(client, account):
+    settled_exposure(client)
     before = client.get("/api/health").get_json()["reports"]
     assert before["loaded"] is True
     resp = client.post("/api/report_audio", headers=auth(account["token"]),
@@ -355,6 +356,7 @@ def test_a_report_filed_here_counts_in_the_very_next_route(client, account):
 
 
 def test_a_report_with_only_the_map_pin_stays_off_the_map(client, db, account):
+    settled_exposure(client)
     before = client.get("/api/health").get_json()["reports"]["counted"]
     for place in ({"lat": 37.8051, "lon": -122.2703, "location_source": "map"},
                   {"lat": 38.5816, "lon": -121.4944, "location_source": "device"}):
