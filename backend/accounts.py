@@ -140,13 +140,14 @@ def public_profile(user):
     }
 
 
-def create_accounts_blueprint(users, signer, send_email, limiter=None, reports=None):
+def create_accounts_blueprint(users, signer, send_email, limiter=None, reports=None, on_reports_deleted=None):
     """Build the blueprint.
 
     limiter counts sign ups per address, failed logins and the emails sent
     to each contact (see rate_limit.py). Without one nothing is limited.
     reports is the incident reports collection, so deleting an account also
-    deletes every report it filed.
+    deletes every report it filed. on_reports_deleted is called after that, so
+    this copy of the backend takes them off its street scores right away.
     """
     limiter = limiter or NoLimits()
     bp = Blueprint("accounts", __name__)
@@ -283,6 +284,9 @@ def create_accounts_blueprint(users, signer, send_email, limiter=None, reports=N
         # point at an account nobody can sign in to any more.
         removed = reports.delete_many({"user_id": user["_id"]}).deleted_count if reports is not None else 0
         users.delete_one({"_id": user["_id"]})
+        if removed and on_reports_deleted is not None:
+            # This copy takes them off its street scores before its next route.
+            on_reports_deleted()
         return jsonify({"deleted": True, "reports_deleted": removed})
 
     return bp

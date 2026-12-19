@@ -25,10 +25,32 @@ class CityRuntime:
         self.city = city
         self.streets = streets
         self.router = router
-        self.feed = ReportFeed(reports, self._score)
+        # What each counted report added to which streets, so a deleted one
+        # comes off by exactly the same amounts.
+        self._shares = {}
+        self.feed = ReportFeed(reports, self._score, remove=self._unscore)
 
     def _score(self, docs):
-        self.router.add_records(*crimes_from_records([], self.local(docs)))
+        docs = [doc for doc in self.local(docs) if doc.get("_id") not in self._shares]
+        lons, lats, types, times, ids = [], [], [], [], []
+        for doc in docs:
+            record = crimes_from_records([], [doc])
+            if record[0]:
+                for column, value in zip((lons, lats, types, times), record):
+                    column.append(value[0])
+                ids.append(doc.get("_id"))
+        point_idx, edge_idx, day, night = self.router.record_shares(lons, lats, types, times)
+        self.router.add_shares(edge_idx, day, night)
+        for n, report_id in enumerate(ids):
+            mine = point_idx == n
+            if report_id is not None:
+                self._shares[report_id] = (edge_idx[mine], day[mine], night[mine])
+
+    def _unscore(self, ids):
+        for report_id in ids:
+            share = self._shares.pop(report_id, None)
+            if share is not None:
+                self.router.add_shares(*share, sign=-1.0)
 
     def local(self, docs):
         """The reports that happened in this city."""

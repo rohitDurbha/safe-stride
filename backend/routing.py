@@ -389,11 +389,43 @@ class SafetyRouter:
         if len(points_metric) == 0:
             return 0
         day_w, night_w = crime_weights(crime_types, times, self._now())
+        point_idx, edge_idx, kernel = self._pairs(points_metric)
+        return self.add_pairs(point_idx, edge_idx, kernel, day_w, night_w)
+
+    def _pairs(self, points_metric):
         if self._tree is None:
             # Built once and kept, so each new report only costs a query.
             self._tree = shapely.STRtree(self.metric_geoms)
-        point_idx, edge_idx, kernel = kernel_pairs(self.metric_geoms, points_metric, tree=self._tree)
-        return self.add_pairs(point_idx, edge_idx, kernel, day_w, night_w)
+        return kernel_pairs(self.metric_geoms, points_metric, tree=self._tree)
+
+    def record_shares(self, lons, lats, crime_types, times):
+        """What each crime adds to each street, as (point_idx, edge_idx, day, night).
+
+        Kept by whoever adds a report, so the same amounts can be taken off
+        again when the report is deleted, however much time has passed.
+        """
+        if len(lons) == 0:
+            empty = np.zeros(0)
+            return empty.astype(int), empty.astype(int), empty, empty
+        day_w, night_w = crime_weights(crime_types, times, self._now())
+        point_idx, edge_idx, kernel = self._pairs(to_metric_points(lons, lats))
+        return point_idx, edge_idx, day_w[point_idx] * kernel, night_w[point_idx] * kernel
+
+    def add_shares(self, edge_idx, day, night, sign=1.0):
+        """Add (or, with sign -1, take off) amounts from record_shares and refresh risk."""
+        edge_idx = np.asarray(edge_idx, dtype=int)
+        if len(edge_idx) == 0:
+            return 0
+        np.add.at(self.raw_day, edge_idx, sign * np.asarray(day, dtype=float))
+        np.add.at(self.raw_night, edge_idx, sign * np.asarray(night, dtype=float))
+        touched = np.unique(edge_idx)
+        if sign < 0:
+            # Rounding can leave a hair below zero once a street's last crime is gone.
+            self.raw_day[touched] = np.maximum(self.raw_day[touched], 0.0)
+            self.raw_night[touched] = np.maximum(self.raw_night[touched], 0.0)
+        self.hot_day[touched] = np.log1p(self.raw_day[touched])
+        self.hot_night[touched] = np.log1p(self.raw_night[touched])
+        return len(touched)
 
     def add_crime_index(self, index):
         """Add crimes already matched to streets at deploy time (crime_index.py)."""

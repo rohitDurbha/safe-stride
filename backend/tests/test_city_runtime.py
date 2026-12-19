@@ -84,3 +84,57 @@ def test_the_boxes_do_not_overlap():
     assert cities.city_at(37.7955, -122.3937) is cities.SAN_FRANCISCO
     assert cities.city_at(37.8044, -122.2711) is cities.OAKLAND
     assert cities.city_at(37.5485, -121.9886) is None  # Fremont
+
+
+def test_a_deleted_report_comes_off_the_streets_by_exactly_what_it_added(city):
+    import numpy as np
+
+    from report_feed import DELETED_CHECK_SECONDS
+
+    build_files(city)
+    reports = mongomock.MongoClient().db.incident_reports
+    runtime = CR.load_city(city, reports)
+    clock = [0.0]
+    runtime.feed.clock = lambda: clock[0]
+    before_day, before_night = runtime.router.hot_day.copy(), runtime.router.hot_night.copy()
+    corners = [runtime.streets.node_lonlat[i] for i in (0, 1)]
+    now = datetime.now(timezone.utc)
+    kept, deleted = (reports.insert_one({"incident_type": "ROBBERY", "timestamp": now,
+                                         "location": {"lat": float(lat), "lon": float(lon)}}).inserted_id
+                     for lon, lat in corners)
+    runtime.feed.refresh()
+    with_both = runtime.router.hot_night.copy()
+    assert with_both.max() > before_night.max()
+
+    reports.delete_one({"_id": deleted})
+    clock[0] += DELETED_CHECK_SECONDS
+    runtime.feed.refresh()
+    assert runtime.feed.counted == 1
+    assert (runtime.router.hot_night < with_both).any()
+    assert (runtime.router.hot_night > before_night).any()  # the kept report still counts
+
+    reports.delete_one({"_id": kept})
+    clock[0] += DELETED_CHECK_SECONDS
+    runtime.feed.refresh()
+    assert np.allclose(runtime.router.hot_day, before_day, atol=1e-9)
+    assert np.allclose(runtime.router.hot_night, before_night, atol=1e-9)
+    assert (runtime.router.raw_night >= 0).all()
+
+
+def test_reports_scored_at_startup_can_be_taken_off_again(city):
+    import numpy as np
+
+    build_files(city)
+    reports = mongomock.MongoClient().db.incident_reports
+    runtime = CR.load_city(city, reports)
+    before = runtime.router.hot_night.copy()
+    lon, lat = runtime.streets.node_lonlat[0]
+    doc = {"incident_type": "ROBBERY", "timestamp": datetime.now(timezone.utc),
+           "location": {"lat": float(lat), "lon": float(lon)}}
+    reports.insert_one(doc)
+    runtime.feed.prime([doc])
+    assert runtime.router.hot_night.max() > before.max()
+    reports.delete_one({"_id": doc["_id"]})
+    runtime.feed.expire()
+    runtime.feed.refresh()
+    assert np.allclose(runtime.router.hot_night, before, atol=1e-9)

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from bson import ObjectId
 
-from report_feed import FAILURE_BACKOFF_SECONDS, REFRESH_SECONDS, ReportFeed
+from report_feed import DELETED_CHECK_SECONDS, FAILURE_BACKOFF_SECONDS, REFRESH_SECONDS, ReportFeed
 
 NOW = datetime(2026, 11, 15, 18, 0, tzinfo=timezone.utc)
 
@@ -22,8 +22,10 @@ class Copy:
     def __init__(self, reports, primed=()):
         self.clock = 1000.0
         self.counted = []
+        self.removed = []
         self.feed = ReportFeed(
             reports, lambda docs: self.counted.extend(d["_id"] for d in docs),
+            remove=self.removed.extend,
             clock=lambda: self.clock, log=lambda _msg: None)
         if primed is not None:
             self.feed.prime(primed)
@@ -57,7 +59,7 @@ def test_reports_counted_at_startup_are_not_counted_again(reports):
     copy.clock += REFRESH_SECONDS
     new = save(reports, NOW)
     copy.feed.refresh()
-    assert copy.counted == [new]
+    assert copy.counted == [old, new]
     assert copy.feed.counted == 2
 
 
@@ -184,3 +186,62 @@ def test_a_report_filed_on_one_copy_changes_the_risk_on_another(reports):
     feed.expire()
     feed.refresh()
     assert np.array_equal(after, router.hot_night)
+
+
+def test_a_report_deleted_anywhere_leaves_every_copy_within_the_check_interval(reports):
+    first, second = Copy(reports), Copy(reports)
+    kept, deleted = save(reports, NOW, 1), save(reports, NOW, 2)
+    for copy in (first, second):
+        copy.feed.expire()
+        copy.feed.refresh()
+    reports.delete_one({"_id": deleted})
+    for copy in (first, second):
+        copy.clock += REFRESH_SECONDS
+        copy.feed.refresh()
+        assert copy.removed == []  # checked at most every DELETED_CHECK_SECONDS
+        copy.clock += DELETED_CHECK_SECONDS
+        copy.feed.refresh()
+        assert copy.removed == [deleted]
+        assert copy.feed.counted == 1
+        copy.clock += DELETED_CHECK_SECONDS
+        copy.feed.refresh()
+        assert copy.removed == [deleted]  # taken off once
+    assert kept not in first.removed
+
+
+def test_the_copy_that_deleted_a_report_drops_it_before_its_next_route(reports):
+    old = save(reports, NOW - timedelta(days=3))
+    copy = Copy(reports, primed=[{"_id": old}])
+    reports.delete_one({"_id": old})
+    copy.feed.expire()
+    copy.feed.refresh()
+    assert copy.removed == [old]
+    assert copy.feed.status() == {"loaded": True, "counted": 0}
+
+
+def test_a_failed_deleted_check_keeps_the_scores_and_is_retried_later(reports):
+    class Flaky:
+        fail = False
+
+        def find(self, query, *args):
+            if self.fail and "$in" in str(query):
+                raise ConnectionError("Atlas is away")
+            return reports.find(query, *args)
+
+    flaky = Flaky()
+    copy = Copy(flaky)
+    saved = save(reports, NOW)
+    copy.feed.expire()
+    copy.feed.refresh()
+    reports.delete_one({"_id": saved})
+    flaky.fail = True
+    copy.feed.expire()
+    copy.feed.refresh()  # must not raise
+    assert copy.removed == [] and copy.feed.counted == 1
+    flaky.fail = False
+    copy.clock += REFRESH_SECONDS
+    copy.feed.refresh()
+    assert copy.removed == []  # still inside the backoff
+    copy.clock += FAILURE_BACKOFF_SECONDS
+    copy.feed.refresh()
+    assert copy.removed == [saved]

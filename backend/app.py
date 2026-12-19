@@ -91,17 +91,19 @@ with startup.phase("wait for reports from MongoDB"):
         print(f"Starting without saved reports: {type(exc).__name__}")
         report_docs, reports_loaded = [], False
 with startup.phase("score streets"):
-    scored = router.add_records(*crimes_from_records(crime_docs, report_docs))
+    scored = router.add_records(*crimes_from_records(crime_docs, []))
     if crime_index is not None:
         scored += router.add_crime_index(crime_index)
 print(f"Scored {scored} street segments from crime data")
 
 
 # Every running copy of the function has its own scores, so each one reads the
-# reports the others saved before it answers a route.
+# reports the others saved before it answers a route. Reports are scored here
+# rather than with the crimes, so a deleted one can be taken off again.
 oakland = CityRuntime(OAKLAND, streets, router, mongo.db.incident_reports)
 if reports_loaded:
-    oakland.feed.prime(report_docs)
+    with startup.phase("score saved reports"):
+        oakland.feed.prime(report_docs)
 runtimes = CityRuntimes(mongo.db.incident_reports)
 runtimes.add(oakland)
 
@@ -121,7 +123,8 @@ signer = TokenSigner(get_secret_key(), get_jwt_expiration())
 # alert emails, sign ups and failed logins stay capped site wide.
 limiter = RateLimiter(mongo.db.api_usage)
 app.register_blueprint(create_accounts_blueprint(mongo.db.users, signer, send_email, limiter=limiter,
-                                                 reports=mongo.db.incident_reports))
+                                                 reports=mongo.db.incident_reports,
+                                                 on_reports_deleted=runtimes.expire_reports))
 
 
 # Every running copy of the function shares one Gemini allowance through

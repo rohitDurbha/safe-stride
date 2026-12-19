@@ -281,6 +281,17 @@ def test_a_report_is_saved_classified_and_shown_on_the_heatmap(client, db, accou
     )
 
 
+def settled_exposure(client):
+    """night_exposure once this copy has caught up on reports saved and deleted so far.
+
+    Earlier tests delete their reports straight from the database, and the
+    copy only checks for that every DELETED_CHECK_SECONDS, which could
+    otherwise land in the middle of a test.
+    """
+    sys.modules["app"].runtimes.expire_reports()
+    return night_exposure(client)
+
+
 def night_exposure(client):
     """Crime exposure of the shortest walk, which no report can reroute."""
     resp = client.get("/api/safe_path?start_lat=37.8044&start_lon=-122.2712"
@@ -304,13 +315,33 @@ def test_a_report_saved_by_another_copy_counts_toward_routes_once(client, db, ac
     from report_feed import REFRESH_SECONDS
 
     user = db.users.find_one({"email": account["email"]})
-    before = night_exposure(client)
+    before = settled_exposure(client)
     db.incident_reports.insert_many(robberies_at_every_corner(user["_id"]))
     time.sleep(REFRESH_SECONDS + 0.5)
     counted = night_exposure(client)
     assert counted > before
     time.sleep(REFRESH_SECONDS + 0.5)
     assert night_exposure(client) == counted
+
+
+def test_deleting_an_account_takes_its_reports_off_the_next_route(client, db, account):
+    import time
+
+    from report_feed import REFRESH_SECONDS
+
+    user = db.users.find_one({"email": account["email"]})
+    before = settled_exposure(client)
+    counted_before = client.get("/api/health").get_json()["reports"]["counted"]
+    db.incident_reports.insert_many(robberies_at_every_corner(user["_id"]))
+    time.sleep(REFRESH_SECONDS + 0.5)
+    assert night_exposure(client) > before
+
+    resp = client.post("/api/delete_account", headers=auth(account["token"]),
+                       json={"password": account["password"]})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert resp.get_json()["reports_deleted"] == len(LATS) * len(LONS)
+    assert night_exposure(client) == pytest.approx(before, rel=1e-9, abs=1e-6)
+    assert client.get("/api/health").get_json()["reports"]["counted"] == counted_before
 
 
 def test_a_report_filed_here_counts_in_the_very_next_route(client, account):

@@ -62,7 +62,7 @@ class FakeCollection:
 
 def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon: True):
     db = SimpleNamespace(users=FakeCollection(), incident_reports=FakeCollection())
-    mail, saved = [], []
+    mail, saved, deleted = [], [], []
     signer = TokenSigner(SECRET, 3600)
 
     def send_email(to, subject, body):
@@ -71,7 +71,10 @@ def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon
 
     app = Flask(__name__)
     app.register_blueprint(create_accounts_blueprint(db.users, signer, send_email, limiter=limiter,
-                                                     reports=db.incident_reports))
+                                                     reports=db.incident_reports,
+                                                     # Called once the reports are gone, so scores can drop them.
+                                                     on_reports_deleted=lambda: deleted.append(
+                                                         len(db.incident_reports.docs))))
     app.register_blueprint(create_reports_blueprint(
         db, signer,
         classify=lambda text: "ASSAULT",
@@ -82,7 +85,7 @@ def make_env(alerts_on=True, delivers=True, limiter=None, covers=lambda lat, lon
         covers=covers,
         limiter=limiter,
     ))
-    return SimpleNamespace(client=app.test_client(), db=db, mail=mail, saved=saved, signer=signer)
+    return SimpleNamespace(client=app.test_client(), db=db, mail=mail, saved=saved, deleted=deleted, signer=signer)
 
 
 @pytest.fixture
@@ -578,6 +581,8 @@ def test_deleting_an_account_removes_it_and_only_its_own_reports(env):
     assert env.db.users.find_one({"email": "ana@example.com"}) is None
     assert env.db.users.find_one({"email": "ben@example.com"}) is not None
     assert len(env.db.incident_reports.docs) == 1
+    # This copy is told after the reports are gone, so its street scores drop them.
+    assert env.deleted == [1]
 
     # The old token no longer works and the email can sign in nowhere.
     assert env.client.get("/me", headers=auth(ana)).status_code == 401
@@ -599,6 +604,13 @@ def test_deleting_an_account_needs_a_token_and_the_right_password(env):
 
     assert env.db.users.find_one({"email": "ana@example.com"}) is not None
     assert len(env.db.incident_reports.docs) == 1
+    assert env.deleted == []
+
+
+def test_deleting_an_account_without_reports_leaves_the_scores_alone(env):
+    token = sign_up(env.client).get_json()["token"]
+    assert delete_account(env, token).get_json() == {"deleted": True, "reports_deleted": 0}
+    assert env.deleted == []
 
 
 def test_wrong_passwords_on_delete_count_as_failed_sign_ins():
